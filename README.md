@@ -13,6 +13,8 @@ A minimal terminal AI coding agent — ~1,200 lines of Python, no framework. You
 - Headless mode with custom context
 
 
+![hArnaïs TUI](assets/HelloGithub.png)
+
 ## Setup
 
 ```bash
