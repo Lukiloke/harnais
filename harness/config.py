@@ -24,5 +24,5 @@ except (OSError, json.JSONDecodeError) as e:
     sys.exit(f"config.json is missing or invalid: {e}")
 
 THINK_ARG = cfg.get("thinking_arg", "reasoning_effort")  # body field your provider reads
-MAX_ROUNDS = cfg.get("max_tool_rounds", 10)
+MAX_ROUNDS = cfg.get("max_tool_rounds", 30)  # hard cap; the Guard nudges before it
 LEVELS = ["off", "low", "medium", "high"]

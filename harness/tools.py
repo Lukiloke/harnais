@@ -1,3 +1,4 @@
+import json
 import os
 import signal
 import subprocess
@@ -45,7 +46,32 @@ def run_bash(command: str) -> str:
 #   "excluded" — commands in EXCLUDED_PREFIXES are risky and need a y/n, the rest run free
 #   "override" — everything is allowed, no prompts
 MODES = ("allow", "excluded", "override")
-mode = "allow"
+
+
+def _load_mode() -> str:
+    """Restore the persisted permission mode from config.json (default: allow)."""
+    try:
+        with open("config.json") as f:
+            m = json.load(f).get("permissions", "allow")
+        return m if m in MODES else "allow"
+    except (OSError, json.JSONDecodeError):
+        return "allow"
+
+
+def save_mode() -> None:
+    """Persist the current permission mode to config.json."""
+    try:
+        with open("config.json") as f:
+            cfg = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        cfg = {}
+    cfg["permissions"] = mode
+    with open("config.json", "w") as f:
+        json.dump(cfg, f, indent=4)
+        f.write("\n")
+
+
+mode = _load_mode()
 
 SAFE_PREFIXES = ("ls", "cat", "pwd", "echo", "grep", "find", "head", "tail",
                  "wc", "which", "date", "git status", "git log", "git diff", "git show")

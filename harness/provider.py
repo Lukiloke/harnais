@@ -3,35 +3,49 @@ import os
 import time
 
 from openai import OpenAI, OpenAIError
+from rich.console import Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.text import Text
 
+from harness import subagents
 from harness.config import MAX_ROUNDS, THINK_ARG, cfg
-from harness.render import DIM, console, note_thinking, show_tool
-from harness.tools import SAFE_PREFIXES, confirm, run_bash
+from harness.guard import Guard
+from harness.render import DIM, console, note_thinking, show_tool, status_band
+from harness.render import Band as BandRenderable
+from harness.tools import MODES, approved, confirm, run_bash
 
 client = OpenAI(base_url=cfg["base_url"],
                 api_key=os.environ.get("HARNESS_API_KEY") or cfg["api_key"])
 
-# The single tool we give the model: run a shell command.
-TOOLS = [{
-    "type": "function",
-    "function": {
-        "name": "bash",
-        "description": "Run a shell command and return its output.",
-        "parameters": {
-            "type": "object",
-            "properties": {"command": {"type": "string"}},
-            "required": ["command"],
-        },
-    },
-}]
+def _tool(name: str, description: str, props: dict, required: list) -> dict:
+    return {"type": "function", "function": {"name": name, "description": description,
+            "parameters": {"type": "object", "properties": props, "required": required}}}
+
+# Tools the model gets: shell, plus subagent spawn/status.
+TOOLS = [
+    _tool("bash", "Run a shell command and return its output.",
+          {"command": {"type": "string"}}, ["command"]),
+    _tool("spawn_subagent",
+          "Spawn a background subagent to work on one focused task autonomously. "
+          "It runs with its own shell tool; use subagent_status to monitor it.",
+          {"name": {"type": "string", "description": "short role name, e.g. 'test-fixer'"},
+           "task": {"type": "string", "description": "self-contained instructions"},
+           "context": {"type": "string", "description": "optional context: file paths, "
+                      "findings, constraints the subagent needs"}},
+          ["name", "task"]),
+    _tool("subagent_status",
+          "List all subagents with their status and results. Call this to monitor "
+          "progress and collect finished results.", {}, []),
+]
 
 SYSTEM = """You are a coding assistant working in a Linux terminal.
 You can run shell commands with the `bash` tool to inspect files and make changes.
-Prefer small, precise changes. Show command output when relevant."""
+You can delegate focused subtasks to background subagents with `spawn_subagent`:
+give each one a clear, self-contained task plus any context it needs, then monitor
+with `subagent_status` and collect results. Prefer small, precise changes.
+Show command output when relevant."""
 
 
 def glue_tool_call(tool_calls: dict, piece) -> None:
@@ -50,7 +64,27 @@ def chat(messages: list, user: str | None = None) -> None:
     mark = len(messages)  # Ctrl+C rolls everything from this turn back
     if user:
         messages.append({"role": "user", "content": user})
-    for _ in range(MAX_ROUNDS):
+    guard = Guard(MAX_ROUNDS)
+    band_live = None          # status band pinned at the bottom during tool runs
+
+    def start_band():
+        nonlocal band_live
+        if band_live is None:
+            band_live = Live(BandRenderable(), console=console, refresh_per_second=4)
+            band_live.start()
+
+    def stop_band():
+        nonlocal band_live
+        if band_live is not None:
+            band_live.update("")
+            band_live.stop()
+            band_live = None
+
+    while guard.next_round():
+        stop_band()
+        nudge = guard.wrap_up_needed()
+        if nudge:
+            messages.append({"role": "system", "content": nudge})
         extra = {THINK_ARG: cfg["thinking_level"]} if cfg.get("thinking_level") else {}
         try:
             stream = client.chat.completions.create(
@@ -99,7 +133,9 @@ def chat(messages: list, user: str | None = None) -> None:
                                     refresh_per_second=15)
                         live_kind = "think"
                         live.start()
-                    live.update(Text("◌ thinking…\n" + reasoning.strip(), style=DIM))
+                    live.update(Group(
+                        Text("◌ thinking…\n" + reasoning.strip(), style=DIM),
+                        status_band()))
 
                 # Answer tokens: stream in place; the thinking note prints once.
                 if delta.content:
@@ -111,7 +147,7 @@ def chat(messages: list, user: str | None = None) -> None:
                         live_kind = "answer"
                         live.start()
                     content += delta.content
-                    live.update(Text(content))
+                    live.update(Group(Text(content), status_band()))
 
                 # Tool call chunks arrive in pieces; glue them back together.
                 for piece in delta.tool_calls or []:
@@ -129,6 +165,7 @@ def chat(messages: list, user: str | None = None) -> None:
             console.print(Padding(Markdown(content), (0, 0, 0, 2)))
 
         if tool_calls:
+            start_band()  # band stays pinned while tools run and print above it
             # keep the model's intended order: by stream index, not opaque id
             ordered = [tool_calls[i] for i in sorted(tool_calls)]
             messages.append({
@@ -143,12 +180,16 @@ def chat(messages: list, user: str | None = None) -> None:
             for call in ordered:
                 try:
                     args = json.loads(call["args"])
-                    command = args.get("command", "") if isinstance(args, dict) else str(args)
+                    if not isinstance(args, dict):
+                        raise TypeError("not an object")
                 except (json.JSONDecodeError, TypeError) as e:
-                    command, output = "", f"(bad tool arguments: {e})"
+                    args, command, output = {}, "", f"(bad tool arguments: {e})"
+                if call["name"] in ("spawn_subagent", "subagent_status"):
+                    command = call["name"]
+                    output = subagents.handle_tool(call["name"], args)
                 else:
-                    denied = (not command.startswith(SAFE_PREFIXES)
-                              and not confirm(command))
+                    command = args.get("command", "")
+                    denied = (not approved(command) and not confirm(command))
                     if denied:
                         output = "(denied by user)"
                     else:
@@ -157,6 +198,7 @@ def chat(messages: list, user: str | None = None) -> None:
                         except KeyboardInterrupt:
                             output = "(interrupted by user)"
                 show_tool(command, output)
+                output = guard.check(command, output)
                 # Feed the result back in OpenAI tool-message format.
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
             continue  # let the model answer with the tool results
@@ -165,5 +207,7 @@ def chat(messages: list, user: str | None = None) -> None:
             if reasoning:
                 note_thinking(reasoning, started)  # stream died mid-thinking
             console.print("[red](empty response)[/red]")
+        stop_band()
         return
+    stop_band()
     console.print("[red]Stopped: too many tool rounds.[/red]")
