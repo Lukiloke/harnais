@@ -91,7 +91,10 @@ class Band:
 
 def note_thinking(text: str, started: float) -> None:
     """Print the full thinking, in grey, and leave it on screen."""
+    text = text.strip() if text else ""
+    if not text:
+        return  # empty/whitespace thinking: nothing to show
     console.print()
-    console.print(Text("◌ " + text.strip(), style=DIM))
+    console.print(Text("◌ " + text, style=DIM))
     console.print(f"[{DIM}]◌ thought for {time.time() - started:.0f}s[/]")
     console.print()
