@@ -7,7 +7,7 @@ import sys
 from types import SimpleNamespace as Piece
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from main import glue_tool_call  # noqa: E402
+from harness.provider import glue_tool_call  # noqa: E402
 
 
 def merge(pieces):
