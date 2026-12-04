@@ -107,7 +107,7 @@ def chat(messages: list, user: str | None = None) -> None:
         content = ""    # answer text, streamed and finally rendered as markdown
         reasoning = ""  # thinking tokens
         tool_calls: dict[int, dict] = {}  # index -> {id, name, args}
-        live = None     # grey live view while thinking
+        live = None     # live view while the answer streams
         live_kind = None  # what the live view shows: "think" or "answer"
         started = time.time()
 
@@ -124,24 +124,15 @@ def chat(messages: list, user: str | None = None) -> None:
                     continue  # final usage-only chunk
                 delta = chunk.choices[0].delta
 
-                # Thinking tokens: grey live block, printed once when done.
+                # Thinking tokens: collected; printed in full when the answer starts.
                 r = getattr(delta, "reasoning_content", None)
                 if r:
                     reasoning += r
-                    if live is None:
-                        live = Live(Text("◌ thinking…", style=DIM), console=console,
-                                    refresh_per_second=15)
-                        live_kind = "think"
-                        live.start()
-                    live.update(Group(
-                        Text("◌ thinking…\n" + reasoning.strip(), style=DIM),
-                        status_band()))
 
                 # Answer tokens: stream in place; the thinking note prints once.
                 if delta.content:
-                    if live is not None and live_kind != "answer":
-                        close_live()
-                        note_thinking(reasoning, started)
+                    if not content:
+                        note_thinking(reasoning, started)  # full text, once
                     if live is None:
                         live = Live(console=console, refresh_per_second=15)
                         live_kind = "answer"

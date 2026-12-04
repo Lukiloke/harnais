@@ -58,7 +58,7 @@ def status_band() -> Text:
     cwd = os.getcwd().replace(home, "~", 1)
 
     t = Text(style=base)
-    t.append(f" {cfg['model']} │ perms:{tools.mode}")
+    t.append(f" {cfg['model']} │ perms:{tools.mode} │ think:{cfg.get('thinking_level') or 'off'}")
     if subagents.DEFAULT_MODE != tools.mode:
         t.append(f" │ sub:{subagents.DEFAULT_MODE}")
     if subagents.AGENTS:
@@ -72,7 +72,12 @@ def status_band() -> Text:
     if subagents.waiting_any():
         t.append("  ⏸ needs approval — press Enter, then answer", style=alert)
     t.append(f" │ {cwd}")
-    if t.cell_len < console.width:
+    if subagents.waiting_any():
+        t.append("  ⏸ needs approval — press Enter, then answer", style=alert)
+    t.append(f" │ {cwd}")
+    if t.cell_len > console.width:
+        t = t[:console.width]
+    elif t.cell_len < console.width:
         t.pad_right(console.width - t.cell_len)
     return t
 

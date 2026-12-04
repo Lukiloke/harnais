@@ -38,7 +38,7 @@ def _status_band():
     import os
     import shutil
 
-    from harness.config import cfg
+    from harness.config import LEVELS, cfg
     from harness.tools import mode as main_mode
 
     bg = "bg:#241b35 fg:#cfc3e6"       # dark purple band, soft lilac text
@@ -56,7 +56,7 @@ def _status_band():
     hint = "  ⏸ approval needed — press Enter, then answer" if subagents.waiting_any() else ""
 
     # drop-from-the-right priority: hint > subagents > model/perms > folder
-    left = f" {cfg['model']} │ perms:{main_mode}"
+    left = f" {cfg['model']} │ perms:{main_mode} │ think:{cfg.get('thinking_level') or 'off'}"
     if subagents.DEFAULT_MODE != main_mode:
         left += f" │ sub:{subagents.DEFAULT_MODE}"
     text = left
