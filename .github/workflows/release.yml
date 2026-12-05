@@ -14,7 +14,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Run tests
-        run: for t in tests/test_*.py; do python "$t" || exit 1; done
+        run: |
+          # the harness reads config.json from cwd; without it, the first-run
+          # wizard fires (and sys.exits) during imports. CI-only fixture.
+          cat > config.json <<'JSON'
+          {"base_url": "http://127.0.0.1:1/v1", "model": "ci", "api_key": "test", "permissions": "allow"}
+          JSON
+          for t in tests/test_*.py; do python "$t" || exit 1; done
 
   build:
     needs: test
