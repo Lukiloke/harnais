@@ -3,7 +3,6 @@ import os
 import time
 
 from openai import OpenAI, OpenAIError
-from rich.console import Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.padding import Padding
@@ -12,8 +11,7 @@ from rich.text import Text
 from harness import subagents
 from harness.config import MAX_ROUNDS, THINK_ARG, cfg
 from harness.guard import Guard
-from harness.render import DIM, console, note_thinking, show_tool, status_band
-from harness.render import Band as BandRenderable
+from harness.render import DIM, console, note_thinking, show_tool
 from harness.tools import MODES, approved, confirm, run_bash
 
 client = OpenAI(base_url=cfg["base_url"],
@@ -65,23 +63,7 @@ def chat(messages: list, user: str | None = None) -> None:
     if user:
         messages.append({"role": "user", "content": user})
     guard = Guard(MAX_ROUNDS)
-    band_live = None          # status band pinned at the bottom during tool runs
-
-    def start_band():
-        nonlocal band_live
-        if band_live is None:
-            band_live = Live(BandRenderable(), console=console, refresh_per_second=4)
-            band_live.start()
-
-    def stop_band():
-        nonlocal band_live
-        if band_live is not None:
-            band_live.update("")
-            band_live.stop()
-            band_live = None
-
     while guard.next_round():
-        stop_band()
         nudge = guard.wrap_up_needed()
         if nudge:
             messages.append({"role": "system", "content": nudge})
@@ -108,7 +90,6 @@ def chat(messages: list, user: str | None = None) -> None:
         reasoning = ""  # thinking tokens
         tool_calls: dict[int, dict] = {}  # index -> {id, name, args}
         live = None     # live view while the answer streams
-        live_kind = None  # what the live view shows: "think" or "answer"
         started = time.time()
 
         def close_live():
@@ -135,10 +116,9 @@ def chat(messages: list, user: str | None = None) -> None:
                         note_thinking(reasoning, started)  # full text, once
                     if live is None:
                         live = Live(console=console, refresh_per_second=15)
-                        live_kind = "answer"
                         live.start()
                     content += delta.content
-                    live.update(Group(Text(content), status_band()))
+                    live.update(Text(content))
 
                 # Tool call chunks arrive in pieces; glue them back together.
                 for piece in delta.tool_calls or []:
@@ -156,7 +136,6 @@ def chat(messages: list, user: str | None = None) -> None:
             console.print(Padding(Markdown(content), (0, 0, 0, 2)))
 
         if tool_calls:
-            start_band()  # band stays pinned while tools run and print above it
             # keep the model's intended order: by stream index, not opaque id
             ordered = [tool_calls[i] for i in sorted(tool_calls)]
             messages.append({
@@ -198,7 +177,5 @@ def chat(messages: list, user: str | None = None) -> None:
             if reasoning:
                 note_thinking(reasoning, started)  # stream died mid-thinking
             console.print("[red](empty response)[/red]")
-        stop_band()
         return
-    stop_band()
     console.print("[red]Stopped: too many tool rounds.[/red]")

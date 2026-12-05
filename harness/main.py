@@ -30,7 +30,6 @@ def main() -> None:
     messages = [{"role": "system", "content": SYSTEM}]
     # one session for the whole run: this is what makes ↑↓ history work
     session = make_session()
-    subagents.set_notify(session.app.invalidate)  # live bottom-bar updates
     while True:
         try:
             user = make_prompt(session)
