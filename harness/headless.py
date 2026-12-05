@@ -14,7 +14,6 @@ it; because no human is there to answer y/n prompts, anything not
 approved by that mode is denied and the denial is fed back to the model
 so it can adapt.
 """
-import json
 import os
 import sys
 import time
@@ -25,8 +24,8 @@ if __package__ in (None, ""):  # run as a script
 from harness.config import THINK_ARG, cfg
 from harness import subagents, tools
 from harness.guard import Guard
-from harness.provider import SYSTEM, TOOLS, client, glue_tool_call
-from harness.tools import run_bash
+from harness.provider import SYSTEM, TOOLS, client
+from harness.tools import dispatch_tool, parse_tool_args, run_bash
 
 # Autonomous runs need more room than a chatty interactive session.
 HEADLESS_ROUNDS = int(cfg.get("headless_max_rounds", 40))
@@ -42,6 +41,15 @@ SUMMARY_INSTRUCTION = (
 
 def _err(msg: str) -> None:
     print(f"harness: {msg}", file=sys.stderr)
+
+
+def run_headless_command(command: str) -> str:
+    """Headless bash policy: nobody is there to ask, so deny anything the
+    mode doesn't approve and let the model adapt."""
+    if tools.approved(command):
+        return run_bash(command)
+    return (f"(denied: '{command.splitlines()[0][:60]}' is not permitted in "
+            "headless mode; use a different approach)")
 
 
 def run_headless(prompt: str, context: str | None = None) -> str:
@@ -89,24 +97,12 @@ def run_headless(prompt: str, context: str | None = None) -> str:
             ],
         })
         for call in tool_calls:
-            try:
-                args = json.loads(call.function.arguments)
-                if not isinstance(args, dict):
-                    raise TypeError("not an object")
-            except (json.JSONDecodeError, TypeError) as e:
-                command, output = "", f"(bad tool arguments: {e})"
+            args, err = parse_tool_args(call.function.arguments)
+            if err:
+                command, output = "", err
             else:
-                if call.function.name in ("spawn_subagent", "subagent_status"):
-                    command = call.function.name
-                    output = subagents.handle_tool(call.function.name, args)
-                else:
-                    command = args.get("command", "")
-                    # headless has nobody to ask: deny what the mode doesn't approve
-                    if not tools.approved(command):
-                        output = (f"(denied: '{command.splitlines()[0][:60]}' is not "
-                                  "permitted in headless mode; use a different approach)")
-                    else:
-                        output = run_bash(command)
+                command, output = dispatch_tool(call.function.name, args,
+                                                run_headless_command)
             output = guard.check(command, output)
             print(f"  $ {command.splitlines()[0][:80]}" if command else "  (tool call)",
                   file=sys.stderr)

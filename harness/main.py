@@ -18,7 +18,7 @@ import harness.tools as tools
 from harness.headless import main as headless_main
 from harness.provider import SYSTEM, chat
 from harness.render import BANNER, DIM, console
-from harness.ui import CommandCompleter, make_prompt, make_session
+from harness.ui import make_prompt, make_session
 
 
 def main() -> None:

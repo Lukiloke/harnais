@@ -9,16 +9,18 @@ When a subagent hits a command its mode doesn't auto-approve, it pauses and
 the request is surfaced as a y/n prompt on the main window (via
 pump_permissions(), called between main-agent turns and on the next prompt).
 """
-import json
 import threading
 import time
 import uuid
 
+from rich.panel import Panel
+from rich.text import Text
+
 from harness.guard import Guard
 from harness import tools
-from harness.config import cfg
+from harness.config import THINK_ARG, cfg
 from harness.render import ACCENT, DIM, console
-from harness.tools import run_bash
+from harness.tools import dispatch_tool, parse_tool_args, run_bash
 
 # Default permission mode for subagents (config.json: "subagent_permissions").
 DEFAULT_MODE = cfg.get("subagent_permissions", "excluded")
@@ -82,7 +84,7 @@ class Subagent:
             nudge = guard.wrap_up_needed()
             if nudge:
                 messages.append({"role": "system", "content": nudge})
-            extra = {}
+            extra = {THINK_ARG: cfg["thinking_level"]} if cfg.get("thinking_level") else {}
             try:
                 resp = client.chat.completions.create(
                     model=cfg["model"], messages=messages, tools=TOOLS,
@@ -105,14 +107,13 @@ class Subagent:
                                              "arguments": c.function.arguments}}
                                for c in tool_calls]})
             for call in tool_calls:
-                try:
-                    args = json.loads(call.function.arguments)
-                except (json.JSONDecodeError, TypeError) as e:
-                    output = f"(bad tool arguments: {e})"
-                    command = ""
+                args, err = parse_tool_args(call.function.arguments)
+                command = ""
+                if err:
+                    output = err
                 else:
-                    command = args.get("command", "") if isinstance(args, dict) else str(args)
-                    output = self._run_command(command)
+                    command, output = dispatch_tool(call.function.name, args,
+                                                    self._run_command)
                 messages.append({"role": "tool", "tool_call_id": call.id,
                                  "content": guard.check(command, output)})
         self.status = "error"
@@ -195,7 +196,6 @@ def pump_permissions() -> None:
     for agent in list(AGENTS.values()):
         if agent.status != "waiting" or agent.event.is_set():
             continue
-        from harness.render import Panel, Text
         console.print(Panel(
             Text(f"{agent.name} (subagent) wants to run:", style=DIM)
             + Text(f"\n$ {agent.pending_command}", style="italic " + ACCENT),
@@ -211,8 +211,3 @@ def pump_permissions() -> None:
         agent.pending_command = None
         agent.event.set()
         _on_change()
-
-
-def toolbar() -> list[tuple[str, str]]:
-    """(kept for API compatibility) — the UI builds its own status band."""
-    return []

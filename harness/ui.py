@@ -17,7 +17,7 @@ class CommandCompleter(Completer):
 
     def get_completions(self, document, event):
         text = document.text_before_cursor
-        if text.startswith("/subagents") and text.startswith("/subagents "):
+        if text.startswith("/subagents "):
             arg = text.split(" ", 1)[1]
             for mode in ("perm", *MODES):
                 if mode.startswith(arg):

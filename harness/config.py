@@ -6,12 +6,13 @@ import sys
 def load_env(path: str = ".env") -> None:
     """Fill missing os.environ entries from a KEY=value .env file."""
     try:
-        for line in open(path):
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
     except OSError:
         pass  # no .env file is fine
 

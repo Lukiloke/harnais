@@ -1,4 +1,3 @@
-import json
 import os
 import time
 
@@ -8,11 +7,10 @@ from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.text import Text
 
-from harness import subagents
 from harness.config import MAX_ROUNDS, THINK_ARG, cfg
 from harness.guard import Guard
 from harness.render import DIM, console, note_thinking, show_tool
-from harness.tools import MODES, approved, confirm, run_bash
+from harness.tools import approved, confirm, dispatch_tool, parse_tool_args, run_bash
 
 client = OpenAI(base_url=cfg["base_url"],
                 api_key=os.environ.get("HARNESS_API_KEY") or cfg["api_key"])
@@ -20,6 +18,16 @@ client = OpenAI(base_url=cfg["base_url"],
 def _tool(name: str, description: str, props: dict, required: list) -> dict:
     return {"type": "function", "function": {"name": name, "description": description,
             "parameters": {"type": "object", "properties": props, "required": required}}}
+
+
+def run_tool_command(command: str) -> str:
+    """Interactive bash policy: ask y/n for anything the mode doesn't approve."""
+    if approved(command) or confirm(command):
+        try:
+            return run_bash(command)
+        except KeyboardInterrupt:
+            return "(interrupted by user)"
+    return "(denied by user)"
 
 # Tools the model gets: shell, plus subagent spawn/status.
 TOOLS = [
@@ -148,25 +156,11 @@ def chat(messages: list, user: str | None = None) -> None:
                 ],
             })
             for call in ordered:
-                try:
-                    args = json.loads(call["args"])
-                    if not isinstance(args, dict):
-                        raise TypeError("not an object")
-                except (json.JSONDecodeError, TypeError) as e:
-                    args, command, output = {}, "", f"(bad tool arguments: {e})"
-                if call["name"] in ("spawn_subagent", "subagent_status"):
-                    command = call["name"]
-                    output = subagents.handle_tool(call["name"], args)
+                args, err = parse_tool_args(call["args"])
+                if err:
+                    command, output = "", err
                 else:
-                    command = args.get("command", "")
-                    denied = (not approved(command) and not confirm(command))
-                    if denied:
-                        output = "(denied by user)"
-                    else:
-                        try:
-                            output = run_bash(command)
-                        except KeyboardInterrupt:
-                            output = "(interrupted by user)"
+                    command, output = dispatch_tool(call["name"], args, run_tool_command)
                 show_tool(command, output)
                 output = guard.check(command, output)
                 # Feed the result back in OpenAI tool-message format.

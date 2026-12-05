@@ -9,6 +9,32 @@ from rich.text import Text
 from harness.render import ACCENT, DIM, console
 
 # ── Tool loop ────────────────────────────────────────────────────────────────
+def parse_tool_args(raw: str) -> tuple[dict, str | None]:
+    """Parse a tool-call arguments JSON string. Returns (args, error) —
+    exactly one of the two is usable."""
+    try:
+        args = json.loads(raw)
+        if not isinstance(args, dict):
+            raise TypeError("not an object")
+        return args, None
+    except (json.JSONDecodeError, TypeError) as e:
+        return {}, f"(bad tool arguments: {e})"
+
+
+def dispatch_tool(name: str, args: dict, run_command) -> tuple[str, str]:
+    """Run one tool call and return (command, output).
+
+    Subagent tools are handled centrally; everything else is bash, with the
+    caller supplying `run_command` so each context (interactive y/n, headless
+    deny, subagent pause-and-ask) keeps its own permission policy.
+    """
+    if name in ("spawn_subagent", "subagent_status"):
+        from harness import subagents  # deferred: subagents imports this module
+        return name, subagents.handle_tool(name, args)
+    command = args.get("command", "")
+    return command, run_command(command)
+
+
 def run_bash(command: str) -> str:
     """Run a command, return stdout and stderr with the exit code (tail kept).
     The child runs in its own process group so timeout/interrupt can kill it all."""

@@ -1,7 +1,6 @@
 import time
 
 from rich.console import Console, Group
-from rich.padding import Padding
 from rich.panel import Panel
 from rich.text import Text
 
