@@ -24,7 +24,7 @@ from harness.provider import SYSTEM, chat
 from harness.render import BANNER, DIM, console
 from harness import statusbar
 from harness import sessions
-from harness.ui import make_output, make_prompt, make_session
+from harness.ui import invalidate_prompt, make_output, make_prompt, make_session
 
 
 def main() -> None:
@@ -147,11 +147,7 @@ class _TurnControl:
                         console.print(f"[red]turn failed: {e}[/red]")
                     finally:
                         self.working.clear()
-                        try:
-                            if session.app is not None:
-                                session.app.invalidate()  # recolor the bar → idle
-                        except Exception:
-                            pass  # no live app to invalidate
+                        invalidate_prompt(session)  # recolor the bar → idle
 
         self.thread = threading.Thread(target=run, daemon=True, name="chat")
         self.thread.start()

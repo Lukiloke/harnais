@@ -158,6 +158,18 @@ def make_prompt(session, busy=None, on_interrupt=None):
     return session.prompt(message, validator=validator)
 
 
+def invalidate_prompt(session) -> None:
+    """Recolor the bar now (call on state transitions, e.g. a turn ending)
+    and re-baseline the scheduler's change detection."""
+    global _last_prompt_state
+    _last_prompt_state = _prompt_state()
+    try:
+        if session.app is not None:
+            session.app.invalidate()
+    except Exception:
+        pass  # no live app to invalidate (e.g. shutting down)
+
+
 class _ChainedCompleter(Completer):
     """Commands for /-lines, files and folders for everything else."""
 
@@ -262,14 +274,26 @@ def make_output():
     return out
 
 
+_last_prompt_state = None  # (y/n pending, working) at the last render sync
+
+
+def _prompt_state() -> tuple:
+    """What the bar's color is derived from — changes only on transitions
+    (turn starts/ends, permission asked/answered), never per streamed chunk."""
+    return (tools.pending_permission() is not None, _cc_state["busy"]())
+
+
 def _install_write_scheduler() -> None:
     """Serialize statusbar's terminal writes with prompt_toolkit's renderer.
 
     While a prompt is running, every statusbar write is marshaled onto the
     app's event loop: it runs *between* renders (never mid-diff, which
-    would corrupt the typed line), ends parked at the input row — pt's
-    virtual origin — so pt's cursor bookkeeping is resynced to (0, 0), and
-    invalidates so the bar recolors itself (idle · working · y/n pending)."""
+    would corrupt the typed line) and ends parked at the input row — pt's
+    virtual origin — so pt's cursor bookkeeping is resynced to (0, 0).
+
+    pt is re-rendered ONLY when the bar's state changes (idle · working ·
+    y/n pending) — not per streamed chunk — so the prompt arrow never
+    blinks while text is generating."""
     from prompt_toolkit.application import get_app_or_none
     from prompt_toolkit.data_structures import Point
 
@@ -280,10 +304,14 @@ def _install_write_scheduler() -> None:
             return
 
         def run() -> None:
+            global _last_prompt_state
             write()
             statusbar.park_cursor(direct=True)
             app.renderer._cursor_pos = Point(x=0, y=0)  # cursor == virtual origin
-            app.invalidate()
+            state = _prompt_state()
+            if state != _last_prompt_state:
+                _last_prompt_state = state
+                app.invalidate()  # recolor the bar on transitions only
 
         app.loop.call_soon_threadsafe(run)
 
