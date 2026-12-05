@@ -101,18 +101,12 @@ def make_prompt(session):
     bar = "\x1b[35m▸\x1b[0m "  # purple play-triangle
     while True:
         try:
-            # Prompt phase: release the scroll region. prompt_toolkit's diff
-            # renderer walks the cursor with relative moves based on its own
-            # screen model — with a region active, its (CPR-racy) first
-            # render walks into the region bottom and scrolls the transcript
-            # away. With full margins it behaves like in any normal REPL.
-            # The bar line is protected from pt's erases by the healing
-            # wrapper installed in make_session.
-            statusbar.pause()
-            try:
-                return session.prompt(ANSI(bar))
-            finally:
-                statusbar.unpause()  # streaming phase: bar line reserved again
+            # The scroll region (rows 1..H-1-GAP) stays active during the
+            # prompt: the kernel-level guarantee means the cursor — and the
+            # typing line rendered at it — can never enter the gap rows or
+            # the bar line, however full the screen is. pt stays confined
+            # because make_session reports the shortened screen size.
+            return session.prompt(ANSI(bar))
         except KeyboardInterrupt:
             # Ctrl+C with typed text clears the line; on an empty box it quits
             if session.app.current_buffer.text.strip():
@@ -157,15 +151,30 @@ def make_session() -> PromptSession:
     """One session for the whole run: this is what makes ↑↓ history work."""
     out = create_output()
     if statusbar.active():
+        # Tell pt the screen is reserved_rows() shorter: its layout, its
+        # completion menu and its screen-diff renderer all stay within
+        # rows 1..H-1-GAP — the terminal's scroll region already enforces
+        # the same bound for everything we print ourselves, so neither the
+        # typing prompt nor any pt drawing can enter the gap rows or touch
+        # the status bar, however full the screen is.
+        from prompt_toolkit.output.base import Size
+        real_get_size = out.get_size
+
+        def shorter_size():
+            s = real_get_size()
+            return Size(rows=max(3, s.rows - statusbar.reserved_rows()),
+                        columns=s.columns)
+
+        out.get_size = shorter_size
+
         # prompt_toolkit erases to end-of-screen (\x1b[J) while rendering,
-        # which wipes the status-bar line on every keystroke. Its own
+        # which would wipe the status-bar line on every keystroke. Its own
         # bottom_toolbar can't help here: it pins itself to the screen
         # bottom by scrolling the transcript up on every render — that felt
         # exactly like /clear. Instead, heal the erases inside the output
         # wrapper: after every erase pt writes, append a bar redraw within
-        # the same write (no flash, no extra hook). The scroll region
-        # already keeps the line from scrolling; this keeps it from being
-        # erased.
+        # the same write (no flash, no extra hook). (pt sends all control
+        # sequences through write_raw.)
         real_write = out.write_raw
 
         def write_raw_with_bar_healing(data: str) -> None:
