@@ -171,5 +171,10 @@ def chat(messages: list, user: str | None = None) -> None:
             if reasoning:
                 note_thinking(reasoning, started)  # stream died mid-thinking
             console.print("[red](empty response)[/red]")
+            return
+        # Remember the answer: without this, the next turn's context has the
+        # user's question but no reply, and the model re-explains everything
+        # from scratch instead of building on what it already said.
+        messages.append({"role": "assistant", "content": content})
         return
     console.print("[red]Stopped: too many tool rounds.[/red]")
