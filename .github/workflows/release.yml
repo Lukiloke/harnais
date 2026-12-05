@@ -21,25 +21,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -r requirements.txt nuitka patchelf; sudo apt-get update && sudo apt-get install -y patchelf || true
+        if: runner.os == 'Linux'
       - run: pip install -r requirements.txt nuitka
-      - name: Build standalone (folder) and onefile (single binary)
+      - name: Build onefile binary
         run: |
           FLAGS='--output-dir=build --output-filename=harnais --include-package=harness $(find venv/lib/python*/site-packages/openai -name "*.py" | sed "s|.*/site-packages/||; s|\.py$||; s|/|.|g" | sed "s/\.__init__//" | sort -u | sed "s/^/--include-module=/" | tr "\n" " ") --include-package=pydantic --include-package=httpx2 --include-package=httpcore2 --include-package=truststore --include-package-data=certifi --nofollow-import-to=pyte --nofollow-import-to=certifi.tests'
-          python -m nuitka --standalone --assume-yes-for-downloads $FLAGS main.py
           python -m nuitka --standalone --onefile --onefile-tempdir-spec="{CACHE_DIR}/harnais" --assume-yes-for-downloads $FLAGS main.py
       - name: Package
         shell: bash
         run: |
           mkdir -p dist
-          mv build/main.dist "dist/harnais-${{ matrix.name }}"
-          if [ -f "dist/harnais-${{ matrix.name }}/main.exe" ]; then
-            mv "dist/harnais-${{ matrix.name }}/main.exe" "dist/harnais-${{ matrix.name }}/harnais.exe"
-          else
-            mv "dist/harnais-${{ matrix.name }}/main" "dist/harnais-${{ matrix.name }}/harnais"
-          fi
-          (cd dist && zip -qry "harnais-${{ matrix.name }}.zip" "harnais-${{ matrix.name }}")
-          if [ -f "build/main.exe" ]; then mv build/main.exe "dist/harnais-${{ matrix.name }}-onefile.exe"; else cp build/harnais "dist/harnais-${{ matrix.name }}-onefile"; fi
-          chmod +x dist/harnais-*-onefile*
+          if [ -f "build/main.exe" ]; then mv build/main.exe "dist/harnais-${{ matrix.name }}.exe"; else cp build/harnais "dist/harnais-${{ matrix.name }}"; fi
+          chmod +x dist/harnais-*
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/harnais-*
