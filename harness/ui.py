@@ -187,6 +187,7 @@ def make_session() -> PromptSession:
     return PromptSession(
         output=out,
         completer=_ChainedCompleter(),
+        complete_while_typing=False,
         key_bindings=_completion_key_bindings(),
         validator=Validator.from_callable(
             lambda s: bool(s.strip()), error_message="", move_cursor_to_end=True
