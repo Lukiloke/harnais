@@ -81,6 +81,7 @@ def _repl(messages: list, session) -> None:
             if arg in MODES:
                 tools.mode = arg
                 save_mode()
+                statusbar.invalidate()  # pick up new mode on the bottom bar
                 console.print(f"[{DIM}]permissions: {arg} (saved)[/]")
             else:
                 console.print(f"[{DIM}]permissions: {tools.mode} · usage: /permissions {'|'.join(MODES)}[/]")
