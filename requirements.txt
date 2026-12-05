@@ -1,3 +1,6 @@
 openai
 rich
 prompt_toolkit
+
+# tests
+pyte

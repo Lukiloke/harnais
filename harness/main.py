@@ -5,8 +5,10 @@ Requires Python 3.10+.
 
 Usage: ./venv/bin/python main.py
 """
+import json
 import os
 import sys
+import time
 
 if __package__ in (None, ""):  # run as a script (python harness/main.py)
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -18,6 +20,8 @@ import harness.tools as tools
 from harness.headless import main as headless_main
 from harness.provider import SYSTEM, chat
 from harness.render import BANNER, DIM, console
+from harness import statusbar
+from harness import sessions
 from harness.ui import make_prompt, make_session
 
 
@@ -27,10 +31,23 @@ def main() -> None:
         return
     console.clear()
     console.print(BANNER)
+    statusbar.enable()  # anchored bottom bar: model · dir · thinking
     messages = [{"role": "system", "content": SYSTEM}]
     # one session for the whole run: this is what makes ↑↓ history work
     session = make_session()
+    if recent := sessions.list_sessions():
+        age = time.time() - recent[0][0]
+        console.print(f"[{DIM}]· saved session available: /resume "
+                      f"({recent[0][1]}, {age / 60:.0f} min old)[/]")
+    try:
+        _repl(messages, session)
+    finally:
+        statusbar.disable()
+
+
+def _repl(messages: list, session) -> None:
     while True:
+        statusbar.sync()  # re-reserve the bar after a terminal resize
         try:
             user = make_prompt(session)
         except (EOFError, KeyboardInterrupt):
@@ -85,6 +102,27 @@ def main() -> None:
                 console.print(f"[{DIM}]default permissions: {subagents.DEFAULT_MODE} · "
                               f"change with /subagents perm {'|'.join(tools.MODES)}[/]")
             continue
+        if command == "/save" or command.startswith("/save "):
+            name = sessions.named(command[5:]) if command[5:].strip() else sessions.CURRENT
+            if sessions.save(messages, name, _settings()):
+                console.print(f"[{DIM}]saved: {name}[/]")
+            continue
+        if command == "/resume" or command.startswith("/resume "):
+            _do_resume(messages, command[7:].strip())
+            continue
+        if command == "/sessions":
+            found = sessions.list_sessions()
+            if not found:
+                console.print(f"[{DIM}]no saved sessions[/]")
+            for _, n in found[:15]:
+                console.print(f"[{DIM}]{n}[/]")
+            continue
+        if command.startswith("/export "):
+            _do_export(messages, command[8:].strip())
+            continue
+        if command.startswith("/import "):
+            _do_import(messages, command[8:].strip())
+            continue
         if command == "/help":
             console.print(f"[{DIM}]/exit quit · /clear screen · /continue resume · /think {'|'.join(LEVELS)} · /permissions {'|'.join(MODES)} · ↑↓ history · Tab complete[/]")
             continue
@@ -94,11 +132,92 @@ def main() -> None:
         subagents.pump_permissions()
         console.print()  # space between your input line and the answer
         chat(messages, command)
+        sessions.save(messages, sessions.CURRENT, _settings())  # autosave, atomic
         busy = [a for a in subagents.AGENTS.values() if a.status in ("running", "waiting")]
         if busy:
             console.print(f"[{DIM}]· subagents still working: {', '.join(a.name for a in busy)} — listed in the bar below; ask me to check on them[/]")
         console.print()
         console.print()
+
+
+def _settings() -> dict:
+    """Settings that travel with the session file."""
+    return {"model": cfg.get("model"), "thinking_level": cfg.get("thinking_level"),
+            "permissions": tools.mode}
+
+
+def _apply_settings(settings: dict) -> None:
+    if "thinking_level" in settings and (
+            settings["thinking_level"] in LEVELS or settings["thinking_level"] is None):
+        cfg["thinking_level"] = settings["thinking_level"]
+    if settings.get("permissions") in MODES:
+        tools.mode = settings["permissions"]
+
+
+def _confirm(msg: str) -> bool:
+    try:
+        return input(f"{msg} [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def _do_resume(messages: list, name: str) -> None:
+    if name:
+        path = os.path.join(sessions.DIR, sessions.named(name))
+    else:
+        found = sessions.list_sessions()
+        if not found:
+            console.print(f"[{DIM}]nothing to resume[/]")
+            return
+        path = os.path.join(sessions.DIR, found[0][1])
+    interesting = len([m for m in messages if m.get("role") != "system"])
+    if interesting and not _confirm(f"replace current context ({interesting} messages)?"):
+        return
+    settings: dict = {}
+    try:
+        loaded = sessions.load(path, settings)
+    except ValueError as e:
+        console.print(f"[red]cannot resume: {e}[/red]")
+        return
+    messages[:] = loaded  # in place: the caller keeps the same list object
+    _apply_settings(settings)
+    console.print(f"[{DIM}]resumed: {os.path.basename(path)} "
+                  f"({len(loaded)} messages)[/]")
+
+
+def _do_export(messages: list, path: str) -> None:
+    if not path:
+        console.print(f"[{DIM}]usage: /export <file>[/]")
+        return
+    target = os.path.abspath(os.path.expanduser(path))
+    try:
+        with open(target, "w") as f:
+            json.dump({"version": sessions.VERSION,
+                       "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                       "settings": _settings(), "messages": messages}, f,
+                      ensure_ascii=False)
+    except OSError as e:
+        console.print(f"[red]cannot export: {e}[/red]")
+        return
+    console.print(f"[{DIM}]exported: {target}[/]")
+
+
+def _do_import(messages: list, path: str) -> None:
+    if not path:
+        console.print(f"[{DIM}]usage: /import <file>[/]")
+        return
+    source = os.path.abspath(os.path.expanduser(path))
+    settings: dict = {}
+    try:
+        loaded = sessions.load(source, settings)
+    except ValueError as e:
+        console.print(f"[red]cannot import: {e}[/red]")
+        return
+    if not _confirm("replace current context?"):
+        return
+    messages[:] = loaded
+    _apply_settings(settings)
+    console.print(f"[{DIM}]imported: {source} ({len(loaded)} messages)[/]")
 
 
 if __name__ == "__main__":
