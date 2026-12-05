@@ -42,9 +42,6 @@ impl Config {
     /// Loads `.env` and `config.json` from `directory` (the current directory in normal use).
     pub fn load_from(directory: &Path) -> Result<Self> {
         let file_env = load_env(&directory.join(".env"));
-        for (key, value) in &file_env {
-            env::set_var(key, value);
-        }
         let path = directory.join("config.json");
         // Same wording as Python's `sys.exit(f"config.json is missing or invalid: {e}")`.
         let text = fs::read_to_string(&path)
@@ -67,7 +64,12 @@ impl Config {
             .get("api_key")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let api_key = resolve_api_key(env::var("HARNESS_API_KEY").ok(), configured_key);
+        let api_key = resolve_api_key(
+            env::var("HARNESS_API_KEY")
+                .ok()
+                .or_else(|| file_env.get("HARNESS_API_KEY").cloned()),
+            configured_key,
+        );
         let permission = values
             .get("permissions")
             .and_then(Value::as_str)
@@ -155,7 +157,7 @@ fn positive_usize(values: &Map<String, Value>, key: &str, default: usize) -> usi
 }
 
 /// Reads simple `KEY=value` entries, filling only variables not already set.
-pub fn load_env(path: &Path) -> std::collections::HashMap<String, String> {
+fn load_env(path: &Path) -> std::collections::HashMap<String, String> {
     let Ok(contents) = fs::read_to_string(path) else {
         return std::collections::HashMap::new();
     };
@@ -255,9 +257,18 @@ mod tests {
     #[test]
     fn skips_environment_entries_with_embedded_nuls() {
         let dir = temp_dir();
-        fs::write(dir.join(".env"), "HARNAIS\0KEY=value\nKEY=val\0ue\n").unwrap();
+        fs::write(
+            dir.join(".env"),
+            "HARNAIS\0KEY=value\nKEY=val\0ue\nHARNESS_API_KEY=valid\n",
+        )
+        .unwrap();
         let variables = load_env(&dir.join(".env"));
-        assert!(variables.is_empty());
+        assert_eq!(
+            variables.get("HARNESS_API_KEY").map(String::as_str),
+            Some("valid")
+        );
+        assert!(!variables.contains_key("HARNAIS"));
+        assert!(!variables.contains_key("KEY"));
         let _ = fs::remove_dir_all(dir);
     }
 
