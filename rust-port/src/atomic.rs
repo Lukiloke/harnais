@@ -46,6 +46,16 @@ pub fn write_atomic(target: &Path, bytes: &[u8], _options: Options) -> Result<()
             .with_context(|| format!("could not write {}", temp.display()))?;
         file.sync_all()
             .with_context(|| format!("could not sync {}", temp.display()))?;
+        if cfg!(unix) {
+            if let Some(parent) = target
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                fs::File::open(parent)
+                    .and_then(|directory| directory.sync_all())
+                    .with_context(|| format!("could not sync directory {}", parent.display()))?;
+            }
+        }
         drop(file);
         fs::rename(&temp, target)
             .with_context(|| format!("could not replace {}", target.display()))?;
