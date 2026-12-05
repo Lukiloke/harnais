@@ -29,6 +29,31 @@ echo 'HARNESS_API_KEY=sk-...' >> .env  # or export it
 
 Requires Python 3.10+.
 
+## Install (no Python needed)
+
+Grab a prebuilt binary from [Releases](../../releases) — no Python install required:
+
+```bash
+unzip harnais-linux-x86_64.zip
+dist/harnais-linux-x86_64/harnais          # interactive
+dist/harnais-linux-x86_64/harnais --headless "fix the failing tests"
+```
+
+Binaries are built for Linux x86_64, macOS arm64 and Windows x86_64. On macOS the
+binary is unsigned — right-click → Open, or `xattr -d com.apple.quarantine harnais`.
+
+## Releasing
+
+Push a tag and CI builds all three platforms automatically (~15 min):
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Build locally with `./build.sh` (requires `gcc`, `python3-devel`, `patchelf`; uses
+Nuitka standalone mode — openai's lazy module imports need explicit `--include-module`
+flags, which the script generates). Rebuilds are fast thanks to ccache.
+
 ## Layout
 
 ```

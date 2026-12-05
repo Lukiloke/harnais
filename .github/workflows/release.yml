@@ -1,0 +1,39 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: macos-latest
+            name: macos-arm64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt nuitka
+      - run: python -m nuitka --standalone --assume-yes-for-downloads --output-dir=build --output-filename=harnais --include-package=harness $(find venv/lib/python*/site-packages/openai -name "*.py" | sed "s|.*/site-packages/||; s|\.py$||; s|/|.|g" | sed "s/\.__init__//" | sort -u | sed "s/^/--include-module=/" | tr "\n" " ") --include-package=pydantic --include-package=httpx2 --include-package=httpcore2 --include-package=truststore --include-package-data=certifi --nofollow-import-to=pyte --nofollow-import-to=certifi.tests main.py
+      - name: Rename and zip
+        shell: bash
+        run: |
+          mkdir -p dist
+          mv build/main.dist "dist/harnais-${{ matrix.name }}"
+          if [ -f "dist/harnais-${{ matrix.name }}/main.exe" ]; then
+            mv "dist/harnais-${{ matrix.name }}/main.exe" "dist/harnais-${{ matrix.name }}/harnais.exe"
+          else
+            mv "dist/harnais-${{ matrix.name }}/main" "dist/harnais-${{ matrix.name }}/harnais"
+          fi
+          (cd dist && zip -qry "harnais-${{ matrix.name }}.zip" "harnais-${{ matrix.name }}")
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/harnais-*.zip
