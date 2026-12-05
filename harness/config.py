@@ -65,6 +65,7 @@ def _first_run_wizard() -> dict:
     with open(os.path.join(d, ".env"), "w") as f:
         f.write(f"HARNESS_API_KEY={api_key}\n")
     os.chmod(os.path.join(d, ".env"), 0o600)
+    os.environ.setdefault("HARNESS_API_KEY", api_key)  # make it work this same launch
     print(f"\nDone. Config: {d}/config.json · API key: {d}/.env (chmod 600)")
     print("You can edit these anytime. Starting hArnaïs…\n")
     return cfg_out

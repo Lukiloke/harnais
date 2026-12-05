@@ -92,9 +92,8 @@ def chat(messages: list, user: str | None = None) -> None:
                 extra_body=extra,
             )
         except KeyboardInterrupt:
-            console.print(f"[{DIM}]· interrupted, removed from context[/]")
-            del messages[mark:]
-            return
+            console.print(f"[{DIM}]· interrupted[/]")
+            return  # keep the user message: context stays intact
         except Exception as e:
             code = getattr(e, "status_code", None)
             hint = " — context likely full, try /clear" if code == 400 else ""
@@ -147,8 +146,12 @@ def chat(messages: list, user: str | None = None) -> None:
                     glue_tool_call(tool_calls, piece)
         except KeyboardInterrupt:
             close_live()
-            del messages[mark:]  # cancelled turn leaves no trace in context
-            console.print(f"[{DIM}]· interrupted, removed from context[/]")
+            if content:
+                # Keep what was generated: the model sees its own partial
+                # answer next turn instead of starting from scratch.
+                console.print(Padding(Markdown(content), (0, 0, 0, 2)))
+                messages.append({"role": "assistant", "content": content + "\n\n(interrupted by user)"})
+            console.print(f"[{DIM}]· interrupted[/]")
             return
         finally:
             close_live()
@@ -169,16 +172,28 @@ def chat(messages: list, user: str | None = None) -> None:
                     for c in ordered
                 ],
             })
-            for call in ordered:
-                args, err = parse_tool_args(call["args"])
-                if err:
-                    command, output = "", err
-                else:
-                    command, output = dispatch_tool(call["name"], args, run_tool_command)
-                show_tool(command, output)
-                output = guard.check(command, output)
-                # Feed the result back in OpenAI tool-message format.
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
+            try:
+                for call in ordered:
+                    args, err = parse_tool_args(call["args"])
+                    if err:
+                        command, output = "", err
+                    else:
+                        command, output = dispatch_tool(call["name"], args, run_tool_command)
+                    show_tool(command, output)
+                    output = guard.check(command, output)
+                    # Feed the result back in OpenAI tool-message format.
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": output})
+            except KeyboardInterrupt:
+                # Ctrl+C mid-tool-loop: answer any tool calls we never ran so
+                # the assistant tool_calls stay paired with tool results, then
+                # end the turn with context intact.
+                answered = {m["tool_call_id"] for m in messages[mark:] if m.get("role") == "tool"}
+                for call in ordered:
+                    if call["id"] not in answered:
+                        messages.append({"role": "tool", "tool_call_id": call["id"],
+                                         "content": "(interrupted by user)"})
+                console.print(f"[{DIM}]· interrupted[/]")
+                return
             continue  # let the model answer with the tool results
 
         if not content:

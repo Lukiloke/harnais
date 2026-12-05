@@ -18,7 +18,6 @@ import time
 
 VERSION = 1
 DIR = os.path.join(os.path.expanduser("~"), ".harnais", "sessions")
-CURRENT = "current.json"           # autosave target, overwritten every turn
 MAX_FILE_BYTES = 50 * 1024 * 1024  # an import is data, but not that much data
 
 _warned = False
@@ -94,7 +93,7 @@ def _validate(raw: bytes) -> list:
     return msgs
 
 
-def save(messages: list, name: str = CURRENT, settings: dict | None = None) -> str | None:
+def save(messages: list, name: str, settings: dict | None = None) -> str | None:
     """Atomically write messages to DIR/name. Returns the path or None."""
     path = os.path.join(_dir(), name)
     payload = {
@@ -162,6 +161,39 @@ def list_sessions() -> list[tuple[float, str]]:
 
 
 def named(name: str) -> str:
-    """Turn user input into a safe filename (used by /save)."""
+    """Turn user input into a safe filename."""
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", name.strip()).strip("-").lower()
     return (slug or time.strftime("%Y%m%d-%H%M%S")) + ".json"
+
+
+def autosave_name(messages: list) -> str:
+    """Autosave filename: <timestamp>-<slug of the first user prompt>.json.
+    The timestamp keeps sessions distinct and sorting newest-first."""
+    first = ""
+    for m in messages:
+        if isinstance(m, dict) and m.get("role") == "user" \
+                and isinstance(m.get("content"), str) and m["content"].strip():
+            first = m["content"].strip()
+            break
+    line = first.splitlines()[0] if first else ""
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", line).strip("-").lower()[:40].strip("-")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return f"{stamp}-{slug}.json" if slug else f"{stamp}.json"
+
+
+def find(name: str) -> str | None:
+    """Resolve a user-typed session name to a file: exact stem first, then
+    substring match (so 'resume fix-tests' finds '20250107-1015-fix-tests.json').
+    Returns None instead of raising; never creates the directory."""
+    want = named(name)[:-5]  # stem without .json
+    path = os.path.join(DIR, want + ".json")
+    if os.path.exists(path):
+        return path
+    try:
+        names = os.listdir(DIR)
+    except OSError:
+        return None
+    for n in sorted(names):
+        if n.endswith(".json") and not n.startswith(".tmp-") and want in n:
+            return os.path.join(DIR, n)
+    return None

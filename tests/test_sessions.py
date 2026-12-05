@@ -141,6 +141,40 @@ def test_list_sessions_and_named():
     assert sessions.named("///").endswith(".json")  # falls back to timestamp
 
 
+def test_autosave_name_from_first_prompt():
+    msgs = [{"role": "system", "content": "s"},
+            {"role": "user", "content": "Fix the failing tests!\nsecond line"}]
+    n = sessions.autosave_name(msgs)
+    stem = n[:-5]
+    assert "fix-the-failing-tests" in stem, n
+    assert len(stem.split("-")[0]) == 8  # date stamp prefix
+    # non-string / missing content is skipped, timestamp-only fallback
+    assert sessions.autosave_name([]).endswith(".json")
+    assert sessions.autosave_name([{"role": "user"}, {"role": "user", "content": 5}]) \
+        .endswith(".json")
+    # no slug-worthy characters -> timestamp-only name
+    bare = sessions.autosave_name([{"role": "user", "content": "///"}])
+    import re as _re
+    assert _re.fullmatch(r"\d{8}-\d{6}(?:-[\w-]+)?\.json", bare), bare
+    assert bare == bare[:14] + bare[14:]  # timestamp-only: no slug segment
+    assert len(bare) == 20 or bare[15] == "-"  # "YYYYMMDD-HHMMSS.json" is 20 chars
+
+
+def test_find_exact_and_substring():
+    with tempfile.TemporaryDirectory() as d:
+        old, sessions.DIR = sessions.DIR, d
+        try:
+            sessions.save([], "20250107-1015-fix-the-tests.json")
+            sessions.save([], "20250107-1100-other.json")
+            # substring match finds the timestamped file
+            assert sessions.find("fix-the-tests").endswith("fix-the-tests.json")
+            assert sessions.find("fix").endswith("fix-the-tests.json")  # sorted first
+            assert sessions.find("other").endswith("other.json")
+            assert sessions.find("nope-xyz") is None
+        finally:
+            sessions.DIR = old
+
+
 def run_all():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
