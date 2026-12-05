@@ -19,6 +19,7 @@ import sys
 import threading
 
 from harness.config import cfg
+import harness.tools as _tools
 
 GAP_ROWS = 2  # blank rows kept between the typing prompt and the bar
 
@@ -107,12 +108,13 @@ def toolbar_text() -> str:
 
 
 def _text() -> str:
-    """Bar content: model · directory · thinking level."""
+    """Bar content: model · directory · thinking · permissions."""
     thinking = cfg.get("thinking_level") or "off"
     cwd = os.getcwd()
     if cwd.startswith(_HOME):
         cwd = "~" + cwd[len(_HOME):]
-    return f" {cfg.get('model', '?')}  ·  {cwd}  ·  thinking: {thinking} "
+    perm = _tools.mode
+    return f" {cfg.get('model', '?')}  ·  {cwd}  ·  thinking: {thinking}  ·  perm: {perm} "
 
 
 def _write_region(rows: int) -> None:
