@@ -1,16 +1,11 @@
 # BETA - hArnaïs
 
-A minimal terminal AI coding agent — ~1,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
+A minimal terminal AI coding agent ; ~1,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
 
 
 ## Features
 
-- Interactive TUI with an anchored input bar — like the status bar, the
-  typing prompt is reserved outside the transcript's scroll region: it
-  stays visible and fixed at the same row while the model works, and text
-  typed mid-turn appears immediately. Anything you submit while a turn is
-  running is queued and runs after it; Ctrl+C interrupts the current turn
-  (queued prompts keep their place); a pending y/n turns the bar red.
+- Interactive TUI 
 - Bash command usage
 - Permission system
 - Subagents
