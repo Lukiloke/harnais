@@ -1,12 +1,41 @@
 import time
 
-from rich.console import Console, Group
+from rich.console import Console, ConsoleDimensions, Group
 from rich.panel import Panel
 from rich.text import Text
 
+from harness import statusbar
 from harness.config import cfg
 
-console = Console()
+
+class StatusConsole(Console):
+    """Console that shares its territory with the anchored status bar.
+
+    One line shorter than the terminal while the bar is active, so streamed
+    Live output is trimmed above the reserved line instead of overwriting
+    the bar. The bar is redrawn after every print (cheap: skipped when
+    content and size are unchanged) so it survives clears and picks up
+    config changes like /think instantly — including during streaming,
+    because rich Live refreshes go through Console.print too.
+    """
+
+    @property
+    def size(self) -> ConsoleDimensions:
+        size = super().size
+        if statusbar.active():
+            return ConsoleDimensions(size.width, max(1, size.height - 1))
+        return size
+
+    def print(self, *args, **kwargs) -> None:
+        super().print(*args, **kwargs)
+        statusbar.repaint()
+
+    def clear(self, home: bool = True) -> None:
+        statusbar.invalidate()  # a full clear wipes the bar line
+        super().clear(home)
+
+
+console = StatusConsole()
 
 # ── Look & feel ──────────────────────────────────────────────────────────────
 ACCENT = "medium_purple"
@@ -14,7 +43,7 @@ DIM = "grey37"
 
 BANNER = Text.from_markup(
     rf"""[{ACCENT}]
-                                         ██ ██
+                                         ██╗██╗
 ██╗  ██╗ █████╗ ██████╗ ███╗   ██╗ █████╗ ██╗███████╗
 ██║  ██║██╔══██╗██╔══██╗████╗  ██║██╔══██╗██║██╔════╝
 ███████║███████║██████╔╝██╔██╗ ██║███████║██║███████╗

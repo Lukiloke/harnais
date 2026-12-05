@@ -60,7 +60,11 @@ Subagents get their own mode (`subagent_permissions`, default `excluded`); their
 
 ## Slash commands
 
-`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/exit`
+`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions` · `/export <file>` · `/import <file>` · `/exit`
+
+## Sessions
+
+Every completed turn autosaves to `~/.harnais/sessions/current.json` (atomic write — a crash never leaves a truncated file). On startup you'll see a hint if one exists; `/resume` brings it back (sanitized: interrupted tool calls are repaired, the system prompt is refreshed, thinking/permission settings are restored). `/save <name>` snapshots, `/sessions` lists, `/export`/`/import` move sessions between machines. Subagents are live threads and intentionally do not survive a resume.
 
 Tab completes commands; ↑↓ walks history; Ctrl+C with text clears the line.
 
