@@ -40,8 +40,9 @@ jobs:
         shell: bash
         run: |
           # Walk the installed openai package for lazy/dynamic imports. Uses the
-          # interpreter's own package location, so it works in venv and CI alike.
-          OPENAI_FLAGS=$(python -c "import pathlib, openai; root = pathlib.Path(openai.__file__).parent; mods = sorted(p.with_suffix('').as_posix().replace('/', '.') for p in root.rglob('*.py')); mods = [m.removesuffix('.__init__') for m in mods]; print(' '.join('--include-module=' + m for m in mods))")
+          # interpreter's own package location and strips the site-packages
+          # prefix, so it works in venv and CI alike.
+          OPENAI_FLAGS=$(python -c "import pathlib, openai; root = pathlib.Path(openai.__file__).parent; mods = sorted(str(p.with_suffix('')).replace('/', '.') for p in root.rglob('*.py')); site = str(root.parent).replace('/', '.'); mods = [m.removeprefix(site + '.').removesuffix('.__init__') for m in mods]; print(' '.join('--include-module=' + m for m in mods))")
           python -m nuitka --standalone --onefile --onefile-tempdir-spec="{CACHE_DIR}/harnais" --assume-yes-for-downloads --output-dir=build --output-filename=harnais --include-package=harness $OPENAI_FLAGS --include-package=pydantic --include-package=httpx2 --include-package=httpcore2 --include-package=truststore --include-package-data=certifi --nofollow-import-to=pyte --nofollow-import-to=certifi.tests main.py
       - name: Package
         shell: bash
