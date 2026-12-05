@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 
 from rich.live import Live
@@ -8,7 +9,8 @@ from rich.padding import Padding
 from harness.config import MAX_ROUNDS, THINK_ARG, cfg
 from harness.guard import Guard
 from harness.render import DIM, console, note_thinking, show_tool
-from harness.tools import approved, confirm, dispatch_tool, parse_tool_args, run_bash
+from harness import statusbar
+from harness.tools import approved, dispatch_tool, parse_tool_args, request_permission, run_bash
 
 _client = None
 
@@ -27,13 +29,17 @@ def _tool(name: str, description: str, props: dict, required: list) -> dict:
             "parameters": {"type": "object", "properties": props, "required": required}}}
 
 
-def run_tool_command(command: str) -> str:
-    """Interactive bash policy: ask y/n for anything the mode doesn't approve."""
-    if approved(command) or confirm(command):
-        try:
-            return run_bash(command)
-        except KeyboardInterrupt:
-            return "(interrupted by user)"
+def run_tool_command(command: str,
+                     interrupt: threading.Event | None = None) -> str:
+    """Interactive bash policy: ask y/n for anything the mode doesn't approve.
+    Runs in the chat worker thread, so the question is parked for the main
+    prompt (request_permission) — the worker must never read stdin."""
+    if approved(command):
+        # No KeyboardInterrupt catch here: an interrupt mid-command aborts the
+        # whole turn (handled by chat()'s tool-loop handler).
+        return run_bash(command, interrupt=interrupt)
+    if request_permission(command, interrupt=interrupt):
+        return run_bash(command, interrupt=interrupt)
     return "(denied by user)"
 
 # Tools the model gets: shell, plus subagent spawn/status.
@@ -72,8 +78,18 @@ def glue_tool_call(tool_calls: dict, piece) -> None:
         call["args"] += piece.function.arguments or ""
 
 
-def chat(messages: list, user: str | None = None) -> None:
-    """One user turn: stream the answer, execute tool calls, repeat until done."""
+def chat(messages: list, user: str | None = None,
+         interrupt: threading.Event | None = None) -> None:
+    """One user turn: stream the answer, execute tool calls, repeat until done.
+    Runs in the chat worker thread; `interrupt` is set from the main prompt
+    (Ctrl+C while busy) and aborts the turn at the next safe checkpoint."""
+
+    def interrupted() -> bool:
+        return interrupt is not None and interrupt.is_set()
+
+    def run_one(command: str) -> str:
+        return run_tool_command(command, interrupt=interrupt)
+
     mark = len(messages)  # Ctrl+C rolls everything from this turn back
     if user:
         messages.append({"role": "user", "content": user})
@@ -107,14 +123,34 @@ def chat(messages: list, user: str | None = None) -> None:
         started = time.time()
 
         def close_live():
+            """Stop the streaming view and erase its frame from the region.
+
+            Manual teardown rather than Live.stop(): the public stop() assumes
+            it owns the cursor (cursor-relative erase), which would smear the
+            frame across the anchored input row's scroll region. With the
+            anchored writer the frame's area is exactly `last_render_height`
+            rows ending at its bottom row, so the erase is deterministic."""
             nonlocal live
-            if live is not None:
-                live.update("")  # blank the frame so stop() reprints nothing
-                live.stop()
-                live = None
+            if live is None:
+                return
+            statusbar.set_frame_mode(False)
+            live.auto_refresh = False  # no more refresh chunks
+            if live._refresh_thread is not None:
+                live._refresh_thread.stop()
+                live._refresh_thread = None
+            h = live._live_render.last_render_height
+            live._started = False
+            live.console.clear_live()      # pop from the console's live stack
+            live.console.pop_render_hook()
+            live._disable_redirect_io()    # sys.stdout back to the harness proxy
+            live.console.show_cursor(True)
+            statusbar.erase_frame(h)
+            live = None
 
         try:
             for chunk in stream:
+                if interrupted():
+                    raise KeyboardInterrupt  # same cleanup path as a real Ctrl+C
                 if not chunk.choices:
                     continue  # final usage-only chunk
                 delta = chunk.choices[0].delta
@@ -131,6 +167,10 @@ def chat(messages: list, user: str | None = None) -> None:
                     if live is None:
                         live = Live(console=console, refresh_per_second=15)
                         live.start()
+                        # refresh chunks (from Live's auto-refresh thread) go
+                        # through the anchored writer in frame mode: anchored
+                        # on the frame's own bottom row, pixel-stable.
+                        statusbar.set_frame_mode(True)
                     content += delta.content
                     # Stream markdown, not raw text: the final print uses
                     # Markdown, so render the same thing live (same padding
@@ -146,6 +186,7 @@ def chat(messages: list, user: str | None = None) -> None:
                     glue_tool_call(tool_calls, piece)
         except KeyboardInterrupt:
             close_live()
+            stream.close()  # don't leak the abandoned connection
             if content:
                 # Keep what was generated: the model sees its own partial
                 # answer next turn instead of starting from scratch.
@@ -174,11 +215,13 @@ def chat(messages: list, user: str | None = None) -> None:
             })
             try:
                 for call in ordered:
+                    if interrupted():
+                        raise KeyboardInterrupt  # abort with tool calls answered
                     args, err = parse_tool_args(call["args"])
                     if err:
                         command, output = "", err
                     else:
-                        command, output = dispatch_tool(call["name"], args, run_tool_command)
+                        command, output = dispatch_tool(call["name"], args, run_one)
                     show_tool(command, output)
                     output = guard.check(command, output)
                     # Feed the result back in OpenAI tool-message format.

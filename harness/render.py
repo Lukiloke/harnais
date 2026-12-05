@@ -9,23 +9,30 @@ from harness.config import cfg
 
 
 class StatusConsole(Console):
-    """Console that shares its territory with the anchored status bar.
+    """Console that shares its territory with the anchored status bar and
+    input row.
 
-    reserved_rows() shorter than the terminal while the bar is active, so
-    streamed Live output is trimmed above the reserved gap+bar rows instead
-    of overwriting them. The bar is redrawn after every print (cheap) so it
-    survives clears and picks up config changes like /think instantly —
-    including during streaming, because rich Live refreshes go through
-    Console.print too.
-    """
+    content_reserved_rows() shorter than the terminal while the bar is
+    active, so streamed Live output is trimmed above the reserved rows
+    (input row + gap + bar) instead of overwriting them. The bar is redrawn
+    after every print (cheap) so it survives clears and picks up config
+    changes like /think instantly — including during streaming, because
+    rich Live refreshes go through Console.print too. Interactive reads
+    (y/n gates, pickers) get their echo row accounted for so the anchored
+    input row never drifts."""
 
     @property
     def size(self) -> ConsoleDimensions:
         size = super().size
         if statusbar.active():
             return ConsoleDimensions(size.width,
-                                     max(1, size.height - statusbar.reserved_rows()))
+                                     max(1, size.height - statusbar.content_reserved_rows()))
         return size
+
+    def input(self, prompt="", **kwargs) -> str:
+        result = super().input(prompt, **kwargs)
+        statusbar.after_interactive_line()
+        return result
 
     def print(self, *args, **kwargs) -> None:
         super().print(*args, **kwargs)

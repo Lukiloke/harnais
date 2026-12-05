@@ -5,7 +5,12 @@ A minimal terminal AI coding agent — ~1,200 lines of Python, no framework. You
 
 ## Features
 
-- Interactive TUI
+- Interactive TUI with an anchored input bar — like the status bar, the
+  typing prompt is reserved outside the transcript's scroll region: it
+  stays visible and fixed at the same row while the model works, and text
+  typed mid-turn appears immediately. Anything you submit while a turn is
+  running is queued and runs after it; Ctrl+C interrupts the current turn
+  (queued prompts keep their place); a pending y/n turns the bar red.
 - Bash command usage
 - Permission system
 - Subagents
@@ -96,6 +101,16 @@ Subagents get their own mode (`subagent_permissions`, default `excluded`); their
 Every completed turn autosaves (atomic write — a crash never leaves a truncated file) to `~/.harnais/sessions/<timestamp>-<slug-of-your-first-prompt>.json`, so sessions are named after the conversation. On startup you'll see a hint if one exists; `/session resume` shows the list to pick from (or `/session resume <name>`, partial names match). Loaded sessions are sanitized: interrupted tool calls are repaired, the system prompt is refreshed, thinking/permission settings are restored. `/session export <file>` / `/session import <file>` move sessions between machines. Subagents are live threads and intentionally do not survive a resume.
 
 Tab completes commands; ↑↓ walks history; Ctrl+C with text clears the line.
+
+While the model is working, the input bar stays anchored on its reserved
+row: its color shows the state (purple idle · grey working · red y/n
+question). Prompts submitted mid-turn are queued and run in order when
+the current turn finishes; slash commands submitted mid-turn run when you
+next press Enter. A worker y/n permission question shows up on the
+pinned prompt — answer it with `y`/`n` + Enter (empty Enter denies).
+Ctrl+C interrupts the current turn at the next safe point; queued prompts
+keep their place. Subagent approvals are answered with Enter on an empty
+box while busy.
 
 ## Notes
 
