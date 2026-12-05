@@ -350,6 +350,9 @@ fn session_settings(config: &Config) -> SessionSettings {
         model: Some(config.model.clone()),
         thinking_level: Some(config.thinking_level.clone()),
         permissions: Some(config.permissions.as_str().to_owned()),
+        cwd: std::env::current_dir()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
     }
 }
 
@@ -370,6 +373,12 @@ fn apply_session_settings(
         .and_then(PermissionMode::parse)
     {
         config.permissions = mode;
+    }
+    if let Some(directory) = settings.cwd.as_deref() {
+        if std::path::Path::new(directory).is_dir() {
+            std::env::set_current_dir(directory)
+                .with_context(|| format!("could not restore session directory {directory}"))?;
+        }
     }
     provider.update_config(config.clone())
 }
@@ -515,6 +524,7 @@ mod tests {
             model: Some("another-model".to_owned()),
             thinking_level: Some(None),
             permissions: Some("override".to_owned()),
+            cwd: None,
         };
         apply_session_settings(&mut config, &provider, &settings).unwrap();
         assert_eq!(config.thinking_level, None);
@@ -522,6 +532,44 @@ mod tests {
         // Python keeps the active model rather than switching it per session.
         assert_eq!(config.model, "test-model");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn applies_saved_working_directory_when_it_exists() {
+        let (mut config, root) =
+            crate::test_support::make_config("http://127.0.0.1:1/v1", json!({}));
+        let provider = Provider::new(config.clone()).unwrap();
+        let target = root.join("session-cwd");
+        std::fs::create_dir(&target).unwrap();
+        let settings = SessionSettings {
+            cwd: Some(target.to_string_lossy().into_owned()),
+            ..SessionSettings::default()
+        };
+        let previous = std::env::current_dir().unwrap();
+
+        apply_session_settings(&mut config, &provider, &settings).unwrap();
+
+        assert_eq!(std::env::current_dir().unwrap(), target);
+        std::env::set_current_dir(previous).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ignores_missing_or_absent_saved_working_directory() {
+        let (mut config, root) =
+            crate::test_support::make_config("http://127.0.0.1:1/v1", json!({}));
+        let provider = Provider::new(config.clone()).unwrap();
+        let previous = std::env::current_dir().unwrap();
+        let settings = SessionSettings {
+            cwd: Some(root.join("missing").to_string_lossy().into_owned()),
+            ..SessionSettings::default()
+        };
+
+        apply_session_settings(&mut config, &provider, &settings).unwrap();
+        assert_eq!(std::env::current_dir().unwrap(), previous);
+        apply_session_settings(&mut config, &provider, &SessionSettings::default()).unwrap();
+        assert_eq!(std::env::current_dir().unwrap(), previous);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -534,6 +582,7 @@ mod tests {
             model: None,
             thinking_level: Some(Some("bogus".to_owned())),
             permissions: Some("bogus".to_owned()),
+            cwd: None,
         };
         apply_session_settings(&mut config, &provider, &settings).unwrap();
         assert_eq!(config.thinking_level.as_deref(), Some("high"));

@@ -1,0 +1,61 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run tests
+        run: |
+          # the harness reads config.json from cwd; without it, the first-run
+          # wizard fires (and sys.exits) during imports. CI-only fixture.
+          cat > config.json <<'JSON'
+          {"base_url": "http://127.0.0.1:1/v1", "model": "ci", "api_key": "test", "permissions": "allow"}
+          JSON
+          for t in tests/test_*.py; do python "$t" || exit 1; done
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: macos-latest
+            name: macos-arm64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt nuitka patchelf; sudo apt-get update && sudo apt-get install -y patchelf || true
+        if: runner.os == 'Linux'
+      - run: pip install -r requirements.txt nuitka
+      - name: Build onefile binary
+        shell: bash
+        run: |
+          # --include-package=openai walks the installed package and force-
+          # includes every module found: covers openai's lazy imports without
+          # the thousands of --include-module flags this replaced (they blew
+          # the OS command-line limit, especially on Windows).
+          python -m nuitka --standalone --onefile --onefile-tempdir-spec="{CACHE_DIR}/harnais" --assume-yes-for-downloads --output-dir=build --output-filename=harnais --include-package=harness --include-package=openai --include-package=pydantic --include-package=httpx2 --include-package=httpcore2 --include-package=truststore --include-package-data=certifi --nofollow-import-to=pyte --nofollow-import-to=certifi.tests main.py
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ -f "build/harnais.exe" ]; then mv build/harnais.exe "dist/harnais-${{ matrix.name }}.exe"; else cp build/harnais "dist/harnais-${{ matrix.name }}"; fi
+          chmod +x dist/harnais-*
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/harnais-*

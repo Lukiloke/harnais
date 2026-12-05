@@ -162,11 +162,6 @@ def wait_all(timeout: float | None = None) -> None:
         a.thread.join(timeout)
 
 
-def waiting_any() -> bool:
-    """True if any subagent is paused waiting for permission."""
-    return any(a.status == "waiting" for a in AGENTS.values())
-
-
 def handle_tool(name: str, args: dict) -> str:
     """Tool entry points called from the main agent's chat loop."""
     if name == "spawn_subagent":

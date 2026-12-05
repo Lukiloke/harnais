@@ -44,6 +44,8 @@ pub struct SessionSettings {
     pub thinking_level: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 impl SessionSettings {
@@ -70,6 +72,7 @@ impl SessionSettings {
             model,
             thinking_level,
             permissions,
+            cwd: fields.get("cwd").and_then(Value::as_str).map(str::to_owned),
         }
     }
 }
@@ -557,6 +560,7 @@ mod tests {
             model: Some("test-model".into()),
             thinking_level: Some(Some("low".into())),
             permissions: Some("excluded".into()),
+            cwd: None,
         };
         let path = store.save(&messages, "t.json", &settings).expect("save");
         let mut loaded_settings = SessionSettings::default();
@@ -574,12 +578,14 @@ mod tests {
             model: Some("m".into()),
             thinking_level: Some(None),
             permissions: Some("allow".into()),
+            cwd: None,
         };
         let path = store
             .save(&[Message::user("hi")], "off.json", &settings)
             .expect("save");
         let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["settings"]["thinking_level"], Value::Null);
+        assert!(raw["settings"].get("cwd").is_none());
         let mut loaded = SessionSettings::default();
         store.load(&path, Some(&mut loaded)).unwrap();
         assert_eq!(loaded.thinking_level, Some(None));

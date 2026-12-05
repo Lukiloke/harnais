@@ -8,7 +8,7 @@ Behaviour (driven by the last user message):
   contains "run"   -> first response is a `bash` tool call, then a final answer
   otherwise        -> streams/plain-sends thinking + a markdown answer
 """
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import time
 
@@ -41,6 +41,16 @@ class Handler(BaseHTTPRequestHandler):
         last = body["messages"][-1]["content"] or ""
         tool_round = "tool" in roles
 
+        if "Tool budget exhausted" in str(body["messages"]):
+            message = {"role": "assistant",
+                       "content": "Summary: attempted the task, stopped at the tool budget."}
+            payload = plain(message, "stop").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if "fail" in last:
             self.send_response(500)
             self.send_header("Content-Type", "application/json")
@@ -109,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             data = f"data: {sse(delta)}\n\n".encode()
             self.wfile.write(f"{len(data):X}\r\n".encode() + data + b"\r\n")
             self.wfile.flush()
+            if "slow" in last:
+                time.sleep(1.0)  # keep the turn open: queueing tests need a busy window
 
         if "run" in last and not tool_call_round:
             send({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
@@ -128,9 +140,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-def make_server(port: int = 0) -> HTTPServer:
-    """Bind an ephemeral port so tests never collide with a running instance."""
-    return HTTPServer(("127.0.0.1", port), Handler)
+def make_server(port: int = 0) -> ThreadingHTTPServer:
+    """Bind an ephemeral port so tests never collide with a running instance.
+    Threaded: an interrupted client abandons its connection mid-stream, and
+    the next request must not queue behind it."""
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
 if __name__ == "__main__":

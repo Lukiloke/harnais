@@ -1,11 +1,11 @@
 # BETA - hArnaïs
 
-A minimal terminal AI coding agent — ~1,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
+A minimal terminal AI coding agent ; ~3,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
 
 
 ## Features
 
-- Interactive TUI
+- Interactive TUI 
 - Bash command usage
 - Permission system
 - Subagents
@@ -19,7 +19,7 @@ A minimal terminal AI coding agent — ~1,200 lines of Python, no framework. You
 
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt
-cp your-config-into config.json        # base_url, model, permissions
+cp config.example.json config.json    # base_url, model, permissions
 echo 'HARNESS_API_KEY=sk-...' >> .env  # or export it
 
 ./venv/bin/python main.py                            # interactive
@@ -28,6 +28,23 @@ echo 'HARNESS_API_KEY=sk-...' >> .env  # or export it
 ```
 
 Requires Python 3.10+.
+
+## Install (no Python needed)
+
+Grab the single-file binary from [Releases](../../releases) — no Python install required:
+
+```bash
+chmod +x harnais-linux-x86_64
+./harnais-linux-x86_64          # first run asks for provider, model and API key
+```
+
+First launch runs a setup wizard and saves your config to `~/.config/harnais/`
+(`config.json` + `.env`, chmod 600) — works for all projects. Any project can
+override with a local `config.json`.
+
+Binaries are built for Linux x86_64, macOS arm64 and Windows x86_64. On macOS the
+binary is unsigned — right-click → Open, or `xattr -d com.apple.quarantine harnais`.
+
 
 ## Layout
 
@@ -43,7 +60,14 @@ harness/
   ui.py        prompt_toolkit session, completers, live subagent toolbar
   render.py    rich output
   config.py    config.json + .env loading
-tests/         unit tests for streamed tool-call reassembly
+tests/         unit tests: tool-call reassembly, history, queue, sessions, statusbar
+```
+
+## Tests
+
+```bash
+./venv/bin/pip install -r requirements-dev.txt   # test-only deps (pyte)
+for t in tests/test_*.py; do ./venv/bin/python "$t"; done
 ```
 
 ## Permissions
@@ -60,16 +84,11 @@ Subagents get their own mode (`subagent_permissions`, default `excluded`); their
 
 ## Slash commands
 
-`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions` · `/export <file>` · `/import <file>` · `/exit`
+`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/session [resume [name]|export <file>|import <file>]` · `/help` · `/exit`
 
-## Sessions
+Sessions autosave after every turn (settings and working directory travel with the file; a resume restores the cwd); `Tab` completes commands, their arguments and file paths.
 
-Every completed turn autosaves to `~/.harnais/sessions/current.json` (atomic write — a crash never leaves a truncated file). On startup you'll see a hint if one exists; `/resume` brings it back (sanitized: interrupted tool calls are repaired, the system prompt is refreshed, thinking/permission settings are restored). `/save <name>` snapshots, `/sessions` lists, `/export`/`/import` move sessions between machines. Subagents are live threads and intentionally do not survive a resume.
+## Tool budget
 
-Tab completes commands; ↑↓ walks history; Ctrl+C with text clears the line.
+The round cap (`max_tool_rounds`, default 30) is progress-aware: an agent still finding new ground gets its budget extended — up to 3× the base — instead of being killed mid-task (deep work like reverse engineering needs many rounds). A stuck agent repeating itself gets no extension; when a budget truly runs out, the model writes a final summary of what it did and found.
 
-## Notes
-
-- Permission checks are prefix-based — not a security boundary.
-- One tool: `bash`. No diff previews before writes.
-- Denials are fed back to the model so headless runs can route around blocked commands.
