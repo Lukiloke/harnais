@@ -8,7 +8,10 @@ set -euo pipefail
 export PATH="$PWD/venv/bin:$PATH"
 
 ./venv/bin/pip install -q -r requirements.txt "nuitka>=2.0" "patchelf>=0.17"
-OPENAI_FLAGS=$(./venv/bin/python -c "import pathlib, openai; root = pathlib.Path(openai.__file__).parent; mods = sorted(str(p.with_suffix('')).replace('/', '.') for p in root.rglob('*.py')); site = str(root.parent).replace('/', '.'); mods = [m.removeprefix(site + '.').removesuffix('.__init__') for m in mods]; print(' '.join('--include-module=' + m for m in mods))")
+# --include-package=openai walks the installed package and force-includes
+# every module found (the generator this replaces produced thousands of
+# --include-module flags, which blow the OS command-line limit on Windows
+# and with newer openai releases).
 
 ./venv/bin/python -m nuitka \
     --standalone --onefile --onefile-tempdir-spec={CACHE_DIR}/harnais \
@@ -16,7 +19,7 @@ OPENAI_FLAGS=$(./venv/bin/python -c "import pathlib, openai; root = pathlib.Path
     --output-dir=build \
     --output-filename=harnais \
     --include-package=harness \
-    $OPENAI_FLAGS \
+    --include-package=openai \
     --include-package=pydantic \
     --include-package=httpx2 --include-package=httpcore2 \
     --include-package=truststore --include-package-data=certifi \
