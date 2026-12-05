@@ -63,7 +63,7 @@ def test_answer_stays_in_history() -> None:
     importlib.reload(provider)
 
     from openai import OpenAI
-    provider.client = OpenAI(base_url=config.cfg["base_url"], api_key="k")
+    provider._client = OpenAI(base_url=config.cfg["base_url"], api_key="k")
 
     messages = [{"role": "system", "content": provider.SYSTEM}]
     provider.chat(messages, "what is python")
