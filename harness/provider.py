@@ -1,19 +1,26 @@
 import os
 import time
 
-from openai import OpenAI, OpenAIError
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.padding import Padding
-from rich.text import Text
 
 from harness.config import MAX_ROUNDS, THINK_ARG, cfg
 from harness.guard import Guard
 from harness.render import DIM, console, note_thinking, show_tool
 from harness.tools import approved, confirm, dispatch_tool, parse_tool_args, run_bash
 
-client = OpenAI(base_url=cfg["base_url"],
-                api_key=os.environ.get("HARNESS_API_KEY") or cfg["api_key"])
+_client = None
+
+
+def client():
+    """Lazily create the OpenAI client — avoids a ~300ms import + init at startup."""
+    global _client
+    if _client is None:
+        from openai import OpenAI  # noqa: deferred heavy import
+        _client = OpenAI(base_url=cfg["base_url"],
+                         api_key=os.environ.get("HARNESS_API_KEY") or cfg["api_key"])
+    return _client
 
 def _tool(name: str, description: str, props: dict, required: list) -> dict:
     return {"type": "function", "function": {"name": name, "description": description,
@@ -77,7 +84,7 @@ def chat(messages: list, user: str | None = None) -> None:
             messages.append({"role": "system", "content": nudge})
         extra = {THINK_ARG: cfg["thinking_level"]} if cfg.get("thinking_level") else {}
         try:
-            stream = client.chat.completions.create(
+            stream = client().chat.completions.create(
                 model=cfg["model"],
                 messages=messages,
                 tools=TOOLS,
@@ -88,7 +95,7 @@ def chat(messages: list, user: str | None = None) -> None:
             console.print(f"[{DIM}]· interrupted, removed from context[/]")
             del messages[mark:]
             return
-        except OpenAIError as e:
+        except Exception as e:
             code = getattr(e, "status_code", None)
             hint = " — context likely full, try /clear" if code == 400 else ""
             console.print(f"[{DIM}]· provider error{f' ({code})' if code else ''}: {e}{hint}[/]")
@@ -126,7 +133,14 @@ def chat(messages: list, user: str | None = None) -> None:
                         live = Live(console=console, refresh_per_second=15)
                         live.start()
                     content += delta.content
-                    live.update(Text(content))
+                    # Stream markdown, not raw text: the final print uses
+                    # Markdown, so render the same thing live (same padding
+                    # for identical alignment). refresh=False: rich's
+                    # auto-refresh thread re-renders at its own cadence —
+                    # re-parsing the whole markdown per chunk would burn CPU
+                    # on long answers.
+                    live.update(Padding(Markdown(content), (0, 0, 0, 2)),
+                                refresh=False)
 
                 # Tool call chunks arrive in pieces; glue them back together.
                 for piece in delta.tool_calls or []:

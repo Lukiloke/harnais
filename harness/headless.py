@@ -24,7 +24,7 @@ if __package__ in (None, ""):  # run as a script
 from harness.config import THINK_ARG, cfg
 from harness import subagents, tools
 from harness.guard import Guard
-from harness.provider import SYSTEM, TOOLS, client
+from harness.provider import SYSTEM, TOOLS, client as get_client
 from harness.tools import dispatch_tool, parse_tool_args, run_bash
 
 # Autonomous runs need more room than a chatty interactive session.
@@ -69,7 +69,7 @@ def run_headless(prompt: str, context: str | None = None) -> str:
             messages.append({"role": "system", "content": nudge})
         extra = {THINK_ARG: cfg["thinking_level"]} if cfg.get("thinking_level") else {}
         try:
-            resp = client.chat.completions.create(
+            resp = get_client().chat.completions.create(
                 model=cfg["model"],
                 messages=messages,
                 tools=TOOLS,

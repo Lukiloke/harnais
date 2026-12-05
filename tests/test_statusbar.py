@@ -162,6 +162,12 @@ def test_statusbar_end_to_end() -> None:
         # 4: finish the input and stream a full answer; bar must survive it
         os.write(master, b"about python\r")
         assert read_until(b"programming"), "no streamed answer"
+        # markdown must be rendered live, not just at the end: the streamed
+        # text (raw md at the time of this assert) must not show literal
+        # markdown syntax like '**' on screen
+        pump(0.4)
+        assert "**" not in "".join(screen.display), \
+            "markdown rendered as raw text during streaming"
         pump(1.0)
         assert bar_visible("fake-model"), \
             f"bar lost after streaming: {screen.display[BAR_ROW]!r}"

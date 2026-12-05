@@ -73,7 +73,7 @@ class Subagent:
     # ── the agent loop (runs in its own thread) ──────────────────────────────
     def _run(self) -> None:
         # deferred import: provider imports this module, so it can't be top-level
-        from harness.provider import SYSTEM, TOOLS, client
+        from harness.provider import SYSTEM, TOOLS, client as get_client
 
         messages = [{"role": "system", "content": SYSTEM + "\n\n" + SUBAGENT_SYSTEM},
                     {"role": "user", "content": TASK_NOTE.format(name=self.name)
@@ -86,7 +86,7 @@ class Subagent:
                 messages.append({"role": "system", "content": nudge})
             extra = {THINK_ARG: cfg["thinking_level"]} if cfg.get("thinking_level") else {}
             try:
-                resp = client.chat.completions.create(
+                resp = get_client().chat.completions.create(
                     model=cfg["model"], messages=messages, tools=TOOLS,
                     stream=False, extra_body=extra)
             except Exception as e:
