@@ -56,7 +56,7 @@ def _first_run_wizard() -> dict:
         "model": model,
         "max_tool_rounds": 30,
         "thinking_level": "off",
-        "permissions": "ask",
+        "permissions": "allow",
     }
     d = os.path.expanduser("~/.config/harnais")
     os.makedirs(d, exist_ok=True)

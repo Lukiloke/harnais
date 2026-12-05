@@ -5,7 +5,19 @@ on:
   workflow_dispatch:
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run tests
+        run: for t in tests/test_*.py; do python "$t" || exit 1; done
+
   build:
+    needs: test
     strategy:
       matrix:
         include:
@@ -25,14 +37,17 @@ jobs:
         if: runner.os == 'Linux'
       - run: pip install -r requirements.txt nuitka
       - name: Build onefile binary
+        shell: bash
         run: |
-          FLAGS='--output-dir=build --output-filename=harnais --include-package=harness $(find venv/lib/python*/site-packages/openai -name "*.py" | sed "s|.*/site-packages/||; s|\.py$||; s|/|.|g" | sed "s/\.__init__//" | sort -u | sed "s/^/--include-module=/" | tr "\n" " ") --include-package=pydantic --include-package=httpx2 --include-package=httpcore2 --include-package=truststore --include-package-data=certifi --nofollow-import-to=pyte --nofollow-import-to=certifi.tests'
-          python -m nuitka --standalone --onefile --onefile-tempdir-spec="{CACHE_DIR}/harnais" --assume-yes-for-downloads $FLAGS main.py
+          # Walk the installed openai package for lazy/dynamic imports. Uses the
+          # interpreter's own package location, so it works in venv and CI alike.
+          OPENAI_FLAGS=$(python -c "import pathlib, openai; root = pathlib.Path(openai.__file__).parent; mods = sorted(p.with_suffix('').as_posix().replace('/', '.') for p in root.rglob('*.py')); mods = [m.removesuffix('.__init__') for m in mods]; print(' '.join('--include-module=' + m for m in mods))")
+          python -m nuitka --standalone --onefile --onefile-tempdir-spec="{CACHE_DIR}/harnais" --assume-yes-for-downloads --output-dir=build --output-filename=harnais --include-package=harness $OPENAI_FLAGS --include-package=pydantic --include-package=httpx2 --include-package=httpcore2 --include-package=truststore --include-package-data=certifi --nofollow-import-to=pyte --nofollow-import-to=certifi.tests main.py
       - name: Package
         shell: bash
         run: |
           mkdir -p dist
-          if [ -f "build/main.exe" ]; then mv build/main.exe "dist/harnais-${{ matrix.name }}.exe"; else cp build/harnais "dist/harnais-${{ matrix.name }}"; fi
+          if [ -f "build/harnais.exe" ]; then mv build/harnais.exe "dist/harnais-${{ matrix.name }}.exe"; else cp build/harnais "dist/harnais-${{ matrix.name }}"; fi
           chmod +x dist/harnais-*
       - uses: softprops/action-gh-release@v2
         with:

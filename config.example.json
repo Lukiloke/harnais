@@ -4,5 +4,5 @@
     "max_tool_rounds": 30,
     "thinking_level": "off",
     "thinking_arg": "reasoning_effort",
-    "permissions": "ask"
+    "permissions": "allow"
 }
