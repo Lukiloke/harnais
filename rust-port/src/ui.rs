@@ -32,12 +32,10 @@ const COMMANDS: &[&str] = &[
     "/think",
     "/permissions",
     "/subagents",
-    "/save",
-    "/resume",
-    "/sessions",
-    "/export",
-    "/import",
+    "/session",
 ];
+
+const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import"];
 
 #[derive(Clone, Copy)]
 pub struct CommandCompleter;
@@ -87,6 +85,26 @@ impl Completer for CommandCompleter {
                         .chain(PermissionMode::ALL.into_iter().map(|mode| mode.to_string()))
                         .collect(),
                 )
+            } else if let Some(arg) = before_cursor.strip_prefix("/session ") {
+                (
+                    arg,
+                    SESSION_SUBCOMMANDS
+                        .iter()
+                        .map(|value| (*value).to_owned())
+                        .collect(),
+                )
+            } else if before_cursor.starts_with("/session") {
+                return Ok((
+                    0,
+                    COMMANDS
+                        .iter()
+                        .filter(|command| command.starts_with(before_cursor))
+                        .map(|command| Pair {
+                            display: (*command).to_owned(),
+                            replacement: (*command).to_owned(),
+                        })
+                        .collect(),
+                ));
             } else if let Some(arg) = before_cursor.strip_prefix("/think ") {
                 (
                     arg,
@@ -332,6 +350,10 @@ mod tests {
         let context = Context::new(&history);
         let (_, commands) = completer.complete("/thi", 4, &context).unwrap();
         assert_eq!(commands[0].replacement, "/think");
+        let (_, session_command) = completer.complete("/sess", 5, &context).unwrap();
+        assert_eq!(session_command[0].replacement, "/session");
+        let (_, session_subcommands) = completer.complete("/session res", 12, &context).unwrap();
+        assert_eq!(session_subcommands[0].replacement, "resume");
         let (_, levels) = completer.complete("/think me", 9, &context).unwrap();
         assert_eq!(levels[0].replacement, "medium");
         let (_, modes) = completer
