@@ -1,6 +1,6 @@
 # BETA - hArnaïs
 
-A minimal terminal AI coding agent ; ~1,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
+A minimal terminal AI coding agent ; ~2,400 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
 
 
 ## Features
@@ -19,7 +19,7 @@ A minimal terminal AI coding agent ; ~1,200 lines of Python, no framework. You t
 
 ```bash
 python -m venv venv && ./venv/bin/pip install -r requirements.txt
-cp your-config-into config.json        # base_url, model, permissions
+cp config.example.json config.json    # base_url, model, permissions
 echo 'HARNESS_API_KEY=sk-...' >> .env  # or export it
 
 ./venv/bin/python main.py                            # interactive
@@ -60,7 +60,14 @@ harness/
   ui.py        prompt_toolkit session, completers, live subagent toolbar
   render.py    rich output
   config.py    config.json + .env loading
-tests/         unit tests for streamed tool-call reassembly
+tests/         unit tests: tool-call reassembly, history, queue, sessions, statusbar
+```
+
+## Tests
+
+```bash
+./venv/bin/pip install -r requirements-dev.txt   # test-only deps (pyte)
+for t in tests/test_*.py; do ./venv/bin/python "$t"; done
 ```
 
 ## Permissions
@@ -77,5 +84,7 @@ Subagents get their own mode (`subagent_permissions`, default `excluded`); their
 
 ## Slash commands
 
-`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions` · `/export <file>` · `/import <file>` · `/exit`
+`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/session [resume [name]|export <file>|import <file>]` · `/help` · `/exit`
+
+Sessions autosave after every turn; `Tab` completes commands, their arguments and file paths.
 

@@ -4,7 +4,7 @@ from rich.console import Console, ConsoleDimensions, Group
 from rich.panel import Panel
 from rich.text import Text
 
-from harness import statusbar
+from harness import __version__, statusbar
 from harness.config import cfg
 
 
@@ -59,7 +59,7 @@ BANNER = Text.from_markup(
 ██║  ██║██║  ██║██║  ██║██║ ╚████║██║  ██║██║███████║
 ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═╝╚══════╝
 
-[/{ACCENT}][{DIM}]   {cfg['model']} · /exit to quit[/{DIM}]
+[/{ACCENT}][{DIM}]   {cfg['model']} · v{__version__} · /exit to quit[/{DIM}]
 """
 )
 

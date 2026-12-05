@@ -1,0 +1,3 @@
+# Test-only dependencies (harness itself never imports these).
+# Install alongside requirements.txt when developing or running tests.
+pyte

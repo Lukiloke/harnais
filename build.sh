@@ -8,9 +8,7 @@ set -euo pipefail
 export PATH="$PWD/venv/bin:$PATH"
 
 ./venv/bin/pip install -q -r requirements.txt "nuitka>=2.0" "patchelf>=0.17"
-OPENAI_FLAGS=$(find venv/lib/python*/site-packages/openai -name '*.py' | \
-    sed 's|.*/site-packages/||; s|\.py$||; s|/|.|g' | sed 's/\.__init__//' | sort -u | \
-    xargs -n1 -I{} printf -- '--include-module=%s ' {})
+OPENAI_FLAGS=$(./venv/bin/python -c "import pathlib, openai; root = pathlib.Path(openai.__file__).parent; mods = sorted(p.with_suffix('').as_posix().replace('/', '.') for p in root.rglob('*.py')); mods = [m.removesuffix('.__init__') for m in mods]; print(' '.join('--include-module=' + m for m in mods))")
 
 ./venv/bin/python -m nuitka \
     --standalone --onefile --onefile-tempdir-spec={CACHE_DIR}/harnais \
