@@ -141,7 +141,7 @@ impl SessionStore {
             messages,
         };
         let bytes = serde_json::to_vec(&payload).context("could not encode session")?;
-        atomic::write_atomic(&target, &bytes, atomic::Options::STRICT)?;
+        atomic::write_atomic(&target, &bytes)?;
         Ok(target)
     }
 
@@ -357,8 +357,8 @@ pub fn export(messages: &[Message], settings: &SessionSettings, path: &Path) -> 
         settings,
         messages,
     };
-    let text = serde_json::to_string(&payload).context("could not encode session")?;
-    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+    let bytes = serde_json::to_vec(&payload).context("could not encode session")?;
+    atomic::write_atomic(path, &bytes).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Expands a leading `~` (the only form used by the interactive commands).

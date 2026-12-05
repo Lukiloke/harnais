@@ -1,9 +1,8 @@
-//! Atomic file replacement: write a sibling temp file, then rename it over the
-//! target, so a crash can never leave a half-written document behind.
+//! Atomic file replacement: write a sibling temp file, sync it, then rename it
+//! over the target and sync its parent directory so the rename is durable.
 //!
-//! Both writers used to carry their own copy of this logic (one streaming JSON
-//! into the temp file, one writing a `String`), with different durability
-//! rules and slightly different error messages. The rules are explicit here.
+//! Temporary names are unique per write, and both session autosaves and user
+//! exports share the same replace behavior.
 
 use anyhow::{Context, Result};
 use std::{
@@ -17,17 +16,8 @@ use std::{
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Replacement policy for files written with [`write_atomic`].
-#[derive(Clone, Copy, Debug)]
-pub struct Options;
-
-impl Options {
-    /// Require the file contents to reach the device before replacement.
-    pub const STRICT: Self = Self;
-}
-
-/// Replaces `target` with `bytes`, atomically and durably where asked.
-pub fn write_atomic(target: &Path, bytes: &[u8], _options: Options) -> Result<()> {
+/// Replaces `target` with `bytes` atomically and durably where supported.
+pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
     let temp = temp_path(target);
     let write = (|| -> Result<()> {
         let mut open = OpenOptions::new();
@@ -46,25 +36,33 @@ pub fn write_atomic(target: &Path, bytes: &[u8], _options: Options) -> Result<()
             .with_context(|| format!("could not write {}", temp.display()))?;
         file.sync_all()
             .with_context(|| format!("could not sync {}", temp.display()))?;
-        if cfg!(unix) {
-            if let Some(parent) = target
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                fs::File::open(parent)
-                    .and_then(|directory| directory.sync_all())
-                    .with_context(|| format!("could not sync directory {}", parent.display()))?;
-            }
-        }
         drop(file);
         fs::rename(&temp, target)
             .with_context(|| format!("could not replace {}", target.display()))?;
+        sync_parent(target)?;
         Ok(())
     })();
     if write.is_err() {
         let _ = fs::remove_file(&temp);
     }
     write
+}
+
+/// Persist directory-entry changes on Unix; Windows does not expose directory
+/// syncing through `std::fs::File`.
+fn sync_parent(target: &Path) -> Result<()> {
+    #[cfg(not(unix))]
+    let _ = target;
+    #[cfg(unix)]
+    if let Some(parent) = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .with_context(|| format!("could not sync directory {}", parent.display()))?;
+    }
+    Ok(())
 }
 
 /// A unique sibling temp name: the target's stem, the PID, a counter, and a
@@ -106,7 +104,7 @@ mod tests {
         let dir = crate::test_support::temp_dir("atomic");
         let target = dir.join("config.json");
         fs::write(&target, "old").unwrap();
-        write_atomic(&target, b"new", Options::STRICT).unwrap();
+        write_atomic(&target, b"new").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(temp_files(&dir), 0);
         let metadata = fs::metadata(&target).unwrap();
@@ -126,7 +124,7 @@ mod tests {
     fn a_missing_directory_is_reported_and_leaves_nothing_behind() {
         let dir = crate::test_support::temp_dir("atomic-missing");
         let target = dir.join("absent").join("config.json");
-        let error = write_atomic(&target, b"x", Options::STRICT).unwrap_err();
+        let error = write_atomic(&target, b"x").unwrap_err();
         assert!(error.to_string().contains("could not create"), "{error}");
         assert!(
             !target.exists(),

@@ -128,9 +128,7 @@ impl Config {
         );
         let mut text = to_indented_json(&Value::Object(self.values.clone()))?;
         text.push('\n');
-        // `STRICT`: this file may hold the API key, and a lost permission
-        // change would silently reopen a shell policy the user closed.
-        atomic::write_atomic(&path, text.as_bytes(), atomic::Options::STRICT)
+        atomic::write_atomic(&path, text.as_bytes())
             .context("could not save permissions to config.json")
     }
 
