@@ -1,6 +1,6 @@
 # BETA - hArnaïs
 
-A minimal terminal AI coding agent ; ~2,400 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
+A minimal terminal AI coding agent ; ~3,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
 
 
 ## Features
@@ -86,5 +86,9 @@ Subagents get their own mode (`subagent_permissions`, default `excluded`); their
 
 `/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/session [resume [name]|export <file>|import <file>]` · `/help` · `/exit`
 
-Sessions autosave after every turn; `Tab` completes commands, their arguments and file paths.
+Sessions autosave after every turn (settings and working directory travel with the file; a resume restores the cwd); `Tab` completes commands, their arguments and file paths.
+
+## Tool budget
+
+The round cap (`max_tool_rounds`, default 30) is progress-aware: an agent still finding new ground gets its budget extended — up to 3× the base — instead of being killed mid-task (deep work like reverse engineering needs many rounds). A stuck agent repeating itself gets no extension; when a budget truly runs out, the model writes a final summary of what it did and found.
 

@@ -8,7 +8,8 @@ every OpenAI-compatible API), so anything incomplete is repaired or trimmed
 before the context is ever sent.
 
 Subagents are live threads and deliberately not serialized; they end with the
-process. Permissions and thinking level travel with the file.
+process. Permissions, thinking level and the working directory travel with
+the file (a resume restores cwd when it still exists).
 """
 import json
 import os
