@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use std::{
     env, fs,
     io::{self, IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::Instant,
 };
@@ -213,7 +213,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     &config,
                     &subagents,
                 );
-                autosave(&store, &messages, &config, &mut save_warned);
+                autosave(&store, &messages, &config, &directory, &mut save_warned);
                 println!();
                 println!();
             }
@@ -270,7 +270,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 } else {
                     named(name)
                 };
-                match store.save(&messages, &name, &session_settings(&config)) {
+                match store.save(&messages, &name, &session_settings(&config, &directory)) {
                     Ok(_) => println!("{DIM}saved: {name}\x1b[0m"),
                     Err(error) => println!("\x1b[31mcannot save: {error:#}\x1b[0m"),
                 }
@@ -299,7 +299,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 if path.is_empty() {
                     println!("{DIM}{EXPORT_USAGE}\x1b[0m");
                 } else {
-                    do_export(&messages, &config, path);
+                    do_export(&messages, &config, &directory, path);
                 }
             }
             Command::Import(path) => {
@@ -320,7 +320,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 {
                     println!("{DIM}{prompt}\x1b[0m");
                 }
-                autosave(&store, &messages, &config, &mut save_warned);
+                autosave(&store, &messages, &config, &directory, &mut save_warned);
                 let busy = subagents.busy_names();
                 if !busy.is_empty() {
                     println!(
@@ -345,14 +345,12 @@ impl Drop for StatusBarGuard {
     }
 }
 
-fn session_settings(config: &Config) -> SessionSettings {
+fn session_settings(config: &Config, cwd: &Path) -> SessionSettings {
     SessionSettings {
         model: Some(config.model.clone()),
         thinking_level: Some(config.thinking_level.clone()),
         permissions: Some(config.permissions.as_str().to_owned()),
-        cwd: std::env::current_dir()
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned()),
+        cwd: Some(cwd.to_string_lossy().into_owned()),
     }
 }
 
@@ -384,8 +382,14 @@ fn apply_session_settings(
 }
 
 /// Autosaves the current context, warning at most once when persistence is unavailable.
-fn autosave(store: &SessionStore, messages: &[Message], config: &Config, warned: &mut bool) {
-    if let Err(error) = store.save(messages, CURRENT, &session_settings(config)) {
+fn autosave(
+    store: &SessionStore,
+    messages: &[Message],
+    config: &Config,
+    cwd: &Path,
+    warned: &mut bool,
+) {
+    if let Err(error) = store.save(messages, CURRENT, &session_settings(config, cwd)) {
         if !*warned {
             println!("{DIM}· session persistence unavailable: {error:#}\x1b[0m");
             *warned = true;
@@ -456,7 +460,7 @@ fn do_resume(
     Ok(())
 }
 
-fn do_export(messages: &[Message], config: &Config, path: &str) {
+fn do_export(messages: &[Message], config: &Config, cwd: &Path, path: &str) {
     // `std::path::absolute` is Python's `os.path.abspath`: it anchors a
     // relative path at the working directory and normalizes `.` and `..`
     // without resolving symlinks.
@@ -467,7 +471,7 @@ fn do_export(messages: &[Message], config: &Config, path: &str) {
             return;
         }
     };
-    if let Err(error) = sessions::export(messages, &session_settings(config), &target) {
+    if let Err(error) = sessions::export(messages, &session_settings(config, cwd), &target) {
         println!("\x1b[31mcannot export: {error:#}\x1b[0m");
         return;
     }
@@ -539,19 +543,21 @@ mod tests {
         let (mut config, root) =
             crate::test_support::make_config("http://127.0.0.1:1/v1", json!({}));
         let provider = Provider::new(config.clone()).unwrap();
+        let previous = std::env::current_dir().unwrap();
         let target = root.join("session-cwd");
         std::fs::create_dir(&target).unwrap();
-        let settings = SessionSettings {
-            cwd: Some(target.to_string_lossy().into_owned()),
-            ..SessionSettings::default()
-        };
-        let previous = std::env::current_dir().unwrap();
-
-        apply_session_settings(&mut config, &provider, &settings).unwrap();
-
-        assert_eq!(std::env::current_dir().unwrap(), target);
+        let saved = session_settings(&config, &target);
+        assert_eq!(
+            saved.cwd.as_deref(),
+            Some(target.to_string_lossy().as_ref())
+        );
+        let result = apply_session_settings(&mut config, &provider, &saved);
+        let actual = std::env::current_dir().unwrap();
         std::env::set_current_dir(previous).unwrap();
-        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(&root);
+
+        result.unwrap();
+        assert_eq!(actual, target);
     }
 
     #[test]
