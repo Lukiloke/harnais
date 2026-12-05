@@ -1,4 +1,4 @@
-# hArnaïs
+# BETA - hArnaïs
 
 A minimal terminal AI coding agent — ~1,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
 
