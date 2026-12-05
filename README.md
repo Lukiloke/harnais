@@ -31,13 +31,16 @@ Requires Python 3.10+.
 
 ## Install (no Python needed)
 
-Grab a prebuilt binary from [Releases](../../releases) — no Python install required:
+Grab the single-file binary from [Releases](../../releases) — no Python install required:
 
 ```bash
-unzip harnais-linux-x86_64.zip
-dist/harnais-linux-x86_64/harnais          # interactive
-dist/harnais-linux-x86_64/harnais --headless "fix the failing tests"
+chmod +x harnais-linux-x86_64
+./harnais-linux-x86_64          # first run asks for provider, model and API key
 ```
+
+First launch runs a setup wizard and saves your config to `~/.config/harnais/`
+(`config.json` + `.env`, chmod 600) — works for all projects. Any project can
+override with a local `config.json`.
 
 Binaries are built for Linux x86_64, macOS arm64 and Windows x86_64. On macOS the
 binary is unsigned — right-click → Open, or `xattr -d com.apple.quarantine harnais`.
@@ -51,8 +54,9 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 Build locally with `./build.sh` (requires `gcc`, `python3-devel`, `patchelf`; uses
-Nuitka standalone mode — openai's lazy module imports need explicit `--include-module`
-flags, which the script generates). Rebuilds are fast thanks to ccache.
+Nuitka onefile mode with a cached extraction dir so launches stay fast — openai's
+lazy module imports need explicit `--include-module` flags, which the script
+generates). Rebuilds are fast thanks to ccache.
 
 ## Layout
 
@@ -89,7 +93,7 @@ Subagents get their own mode (`subagent_permissions`, default `excluded`); their
 
 ## Sessions
 
-Every completed turn autosaves to `~/.harnais/sessions/current.json` (atomic write — a crash never leaves a truncated file). On startup you'll see a hint if one exists; `/resume` brings it back (sanitized: interrupted tool calls are repaired, the system prompt is refreshed, thinking/permission settings are restored). `/save <name>` snapshots, `/sessions` lists, `/export`/`/import` move sessions between machines. Subagents are live threads and intentionally do not survive a resume.
+Every completed turn autosaves (atomic write — a crash never leaves a truncated file) to `~/.harnais/sessions/<timestamp>-<slug-of-your-first-prompt>.json`, so sessions are named after the conversation. On startup you'll see a hint if one exists; `/session resume` shows the list to pick from (or `/session resume <name>`, partial names match). Loaded sessions are sanitized: interrupted tool calls are repaired, the system prompt is refreshed, thinking/permission settings are restored. `/session export <file>` / `/session import <file>` move sessions between machines. Subagents are live threads and intentionally do not survive a resume.
 
 Tab completes commands; ↑↓ walks history; Ctrl+C with text clears the line.
 
