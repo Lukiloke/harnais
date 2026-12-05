@@ -1,0 +1,262 @@
+//! Anchored status bar: model · directory · thinking mode, pinned to the
+//! bottom line of the terminal.
+//!
+//! The bottom rows are reserved with a DECSTBM scroll region, so output —
+//! including the input prompt — scrolls above the bar instead of over it.
+//! The bar is redrawn only when something may have touched it: startup,
+//! `/clear`, a resize, a thinking-level change, and just before/after the
+//! input prompt. Every entry point is a no-op when stdout is not a terminal.
+//!
+//! Windows note: ANSI processing is enabled through `enable-ansi-support`.
+//! Rustyline renders with the Win32 console API, so the bar is a best-effort
+//! visual layer there; the REPL remains fully usable if a terminal ignores
+//! the scroll region.
+
+use crate::width::fit;
+use std::{
+    env,
+    io::{self, IsTerminal, Write},
+    sync::{Mutex, MutexGuard, OnceLock},
+};
+
+pub const GAP_ROWS: usize = 2;
+const WHITE_BAR: &str = "\x1b[1;30;107m"; // bold black on bright white
+
+#[derive(Debug)]
+struct State {
+    active: bool,
+    size: Option<(usize, usize)>,
+    model: String,
+    cwd: String,
+    home: Option<String>,
+    thinking: String,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            active: false,
+            size: None,
+            model: "?".to_owned(),
+            cwd: String::new(),
+            home: None,
+            thinking: "off".to_owned(),
+        }
+    }
+}
+
+fn state() -> MutexGuard<'static, State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE
+        .get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Rows taken from the terminal by the bar machinery (gap + bar).
+pub const fn reserved_rows() -> usize {
+    GAP_ROWS + 1
+}
+
+/// Reserves the bottom rows and draws the bar. Returns whether it was enabled.
+pub fn enable(model: &str, thinking: &str) -> bool {
+    if !io::stdout().is_terminal()
+        || env::var_os("TERM").is_some_and(|value| value == "dumb")
+        || !ensure_ansi()
+    {
+        return false;
+    }
+    let (cols, rows) = term_size();
+    if rows < reserved_rows() + 2 {
+        return false;
+    }
+    let mut current = state();
+    write_raw(&region_sequence(rows));
+    current.active = true;
+    current.size = Some((cols, rows));
+    current.model = model.to_owned();
+    current.cwd = env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    current.home = crate::sessions::home_dir().map(|path| path.display().to_string());
+    current.thinking = thinking.to_owned();
+    write_raw(&bar_sequence_at(cols, rows, &text_for(&current)));
+    true
+}
+
+/// Updates the thinking level and redraws the bar.
+pub fn set_thinking(level: &str) {
+    let mut current = state();
+    current.thinking = level.to_owned();
+    if current.active {
+        if let Some((cols, rows)) = refresh_region(&mut current) {
+            draw(&current, cols, rows);
+        }
+    }
+}
+
+/// Redraws the bar on the reserved line. Always writes when active: the
+/// prompt renderer erases to end-of-display, so a content check would skip
+/// redraws after such an erase.
+pub fn repaint() {
+    let mut current = state();
+    if !current.active {
+        return;
+    }
+    if let Some((cols, rows)) = refresh_region(&mut current) {
+        draw(&current, cols, rows);
+    }
+}
+
+/// Re-checks the terminal size after a resize, re-reserving the scroll region.
+pub fn sync() {
+    repaint();
+}
+
+/// Re-reserves the region when the size changed; returns the usable size.
+fn refresh_region(current: &mut State) -> Option<(usize, usize)> {
+    let (cols, rows) = term_size();
+    if current.size == Some((cols, rows)) {
+        return Some((cols, rows));
+    }
+    if rows < reserved_rows() + 2 {
+        current.active = false;
+        write_raw(&format!("\x1b[{rows};1H\x1b[r\n"));
+        return None;
+    }
+    write_raw(&region_sequence(rows));
+    current.size = Some((cols, rows));
+    Some((cols, rows))
+}
+
+fn draw(current: &State, cols: usize, rows: usize) {
+    write_raw(&bar_sequence_at(cols, rows, &text_for(current)));
+}
+
+/// Releases the scroll region so the terminal behaves normally on exit.
+pub fn disable() {
+    let mut current = state();
+    if !current.active {
+        return;
+    }
+    current.active = false;
+    current.size = None;
+    let (_, rows) = term_size();
+    write_raw(&format!("\x1b[{rows};1H\x1b[r\n"));
+}
+
+fn text_for(current: &State) -> String {
+    let thinking = if current.thinking.is_empty() {
+        "off"
+    } else {
+        &current.thinking
+    };
+    let cwd = match &current.home {
+        Some(home) if current.cwd.starts_with(home.as_str()) => {
+            format!("~{}", &current.cwd[home.len()..])
+        }
+        _ => current.cwd.clone(),
+    };
+    format!(" {}  ·  {}  ·  thinking: {thinking} ", current.model, cwd)
+}
+
+fn bar_sequence_at(cols: usize, rows: usize, text: &str) -> String {
+    format!(
+        "\x1b7\x1b[{rows};1H{WHITE_BAR}{}\x1b[0m\x1b8",
+        fit(text, cols)
+    )
+}
+
+fn region_sequence(rows: usize) -> String {
+    format!("\x1b7\x1b[1;{}r\x1b8", rows.saturating_sub(1 + GAP_ROWS))
+}
+
+fn term_size() -> (usize, usize) {
+    terminal_size::terminal_size()
+        .map(|(width, height)| (usize::from(width.0), usize::from(height.0)))
+        .filter(|(cols, rows)| *cols > 0 && *rows > 0)
+        .unwrap_or((80, 24))
+}
+
+fn write_raw(sequence: &str) {
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(sequence.as_bytes());
+    let _ = stdout.flush();
+}
+
+/// Whether escape sequences reach the terminal (see `ensure_ansi`).
+pub fn ansi_enabled() -> bool {
+    ensure_ansi()
+}
+
+/// Turns on Windows virtual-terminal processing once, before any styled
+/// output. The result is cached so `enable` can re-check cheaply.
+pub fn ensure_ansi() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            enable_ansi_support::enable_ansi_support().is_ok()
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserves_a_gap_and_one_bar_row() {
+        assert_eq!(GAP_ROWS, 2);
+        assert_eq!(reserved_rows(), 3);
+    }
+
+    #[test]
+    fn scroll_region_stops_above_the_gap() {
+        assert_eq!(region_sequence(24), "\x1b7\x1b[1;21r\x1b8");
+        assert_eq!(region_sequence(5), "\x1b7\x1b[1;2r\x1b8");
+    }
+
+    #[test]
+    fn bar_is_padded_truncated_and_restores_the_cursor() {
+        let sequence = bar_sequence_at(10, 24, "abcdefghijkl");
+        assert_eq!(
+            sequence,
+            "\x1b7\x1b[24;1H\x1b[1;30;107mabcdefghij\x1b[0m\x1b8"
+        );
+        let padded = fit("ab", 4);
+        assert_eq!(padded, "ab  ");
+        assert_eq!(fit("模型", 3), "模 ");
+        assert_eq!(fit("a\tb", 3), "ab ");
+    }
+
+    #[test]
+    fn text_shows_model_directory_and_thinking() {
+        let current = State {
+            cwd: "/home/me/project".to_owned(),
+            home: Some("/home/me".to_owned()),
+            model: "gpt-test".to_owned(),
+            thinking: "high".to_owned(),
+            ..State::default()
+        };
+        assert_eq!(
+            text_for(&current),
+            " gpt-test  ·  ~/project  ·  thinking: high "
+        );
+    }
+
+    #[test]
+    fn empty_thinking_level_displays_off() {
+        let current = State {
+            cwd: "/tmp".to_owned(),
+            home: None,
+            thinking: String::new(),
+            ..State::default()
+        };
+        assert!(text_for(&current).ends_with("thinking: off "));
+    }
+}

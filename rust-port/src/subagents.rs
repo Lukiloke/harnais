@@ -1,0 +1,425 @@
+use serde_json::{Map, Value};
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+        Arc, Mutex, RwLock,
+    },
+    thread::JoinHandle,
+};
+
+use crate::{
+    config::Config,
+    provider::Provider,
+    render::DIM,
+    tools::{approved, run_bash, PermissionMode},
+};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AgentStatus {
+    Running,
+    Waiting,
+    Done,
+    Error,
+}
+
+impl AgentStatus {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Done => "done",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct AgentState {
+    pub id: String,
+    pub name: String,
+    pub mode: PermissionMode,
+    pub status: AgentStatus,
+    pub result: Option<String>,
+    pub pending_command: Option<String>,
+}
+
+struct AgentRecord {
+    state: Arc<Mutex<AgentState>>,
+    join: Option<JoinHandle<()>>,
+}
+
+struct ApprovalRequest {
+    agent_id: String,
+    name: String,
+    command: String,
+    answer: Sender<bool>,
+}
+
+struct ManagerInner {
+    agents: Mutex<Vec<AgentRecord>>,
+    approval_tx: Sender<ApprovalRequest>,
+    approval_rx: Mutex<Receiver<ApprovalRequest>>,
+}
+
+/// Owns spawned worker threads and bridges their approval prompts to the main REPL.
+#[derive(Clone)]
+pub struct SubagentManager {
+    inner: Arc<ManagerInner>,
+    provider: Provider,
+    /// Shared with workers so a `/think` or resumed session setting reaches
+    /// subagents spawned later, as it does through Python's global config.
+    config: Arc<RwLock<Config>>,
+    default_mode: Arc<Mutex<PermissionMode>>,
+    headless: bool,
+}
+
+impl SubagentManager {
+    pub fn new(provider: Provider, config: Config, headless: bool) -> Self {
+        let (approval_tx, approval_rx) = mpsc::channel();
+        Self {
+            inner: Arc::new(ManagerInner {
+                agents: Mutex::new(Vec::new()),
+                approval_tx,
+                approval_rx: Mutex::new(approval_rx),
+            }),
+            default_mode: Arc::new(Mutex::new(config.subagent_permissions)),
+            provider,
+            config: Arc::new(RwLock::new(config)),
+            headless,
+        }
+    }
+
+    /// Replaces the settings used by subagents spawned from now on.
+    pub fn update_config(&self, config: Config) {
+        match self.config.write() {
+            Ok(mut current) => *current = config,
+            Err(poisoned) => *poisoned.into_inner() = config,
+        }
+    }
+
+    fn config_snapshot(&self) -> Config {
+        match self.config.read() {
+            Ok(config) => config.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    pub fn set_default_mode(&self, mode: PermissionMode) {
+        if let Ok(mut current) = self.default_mode.lock() {
+            *current = mode;
+        }
+    }
+
+    pub fn default_mode(&self) -> PermissionMode {
+        self.default_mode
+            .lock()
+            .map(|mode| *mode)
+            .unwrap_or(PermissionMode::Excluded)
+    }
+
+    pub fn handle_tool(&self, name: &str, args: &Map<String, Value>) -> String {
+        match name {
+            "spawn_subagent" => {
+                let task = string_arg(args, "task").trim().to_owned();
+                if task.is_empty() {
+                    return "(error: 'task' is required)".to_owned();
+                }
+                let name = string_arg(args, "name").trim().to_owned();
+                let name = if name.is_empty() { "subagent" } else { &name };
+                let context = string_arg(args, "context").trim().to_owned();
+                let id = self.spawn(name, &task, (!context.is_empty()).then_some(context));
+                format!(
+                    "Subagent '{name}' started (id {id}). It works in the background; poll with subagent_status to monitor it and collect its result when it's done."
+                )
+            }
+            "subagent_status" => self.status_report(),
+            _ => format!("(unknown tool: {name})"),
+        }
+    }
+
+    pub fn spawn(&self, name: &str, task: &str, context: Option<String>) -> String {
+        let id = format!("{:08x}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let state = Arc::new(Mutex::new(AgentState {
+            id: id.clone(),
+            name: name.to_owned(),
+            mode: self.default_mode(),
+            status: AgentStatus::Running,
+            result: None,
+            pending_command: None,
+        }));
+        if let Ok(mut agents) = self.inner.agents.lock() {
+            agents.push(AgentRecord {
+                state: state.clone(),
+                join: None,
+            });
+        }
+
+        let manager = self.clone();
+        let provider = self.provider.clone();
+        let config = self.config_snapshot();
+        let name = name.to_owned();
+        let task = task.to_owned();
+        let worker_state = state.clone();
+        let join = std::thread::Builder::new()
+            .name(format!("subagent-{id}"))
+            .spawn(move || {
+                crate::agent::run_subagent_agent(
+                    provider,
+                    config,
+                    manager,
+                    worker_state,
+                    name,
+                    task,
+                    context,
+                );
+            });
+        match join {
+            Ok(join) => {
+                if let Ok(mut agents) = self.inner.agents.lock() {
+                    if let Some(record) = agents
+                        .iter_mut()
+                        .find(|record| record.state.lock().is_ok_and(|state| state.id == id))
+                    {
+                        record.join = Some(join);
+                    }
+                }
+            }
+            Err(error) => {
+                if let Ok(mut state) = state.lock() {
+                    state.status = AgentStatus::Error;
+                    state.result = Some(format!("could not start subagent: {error}"));
+                }
+            }
+        }
+        id
+    }
+
+    /// Applies a subagent's permission policy and waits for the main window if approval is needed.
+    pub fn run_command(&self, state: &Arc<Mutex<AgentState>>, command: &str) -> String {
+        let mode = state
+            .lock()
+            .map(|state| state.mode)
+            .unwrap_or(PermissionMode::Excluded);
+        if approved(mode, command) {
+            return run_bash(command).unwrap_or_else(|error| format!("(command error: {error})"));
+        }
+        if self.headless {
+            let first_line = command.lines().next().unwrap_or_default();
+            return format!(
+                "(denied: '{}' is not permitted because headless subagents cannot receive approval; use a different approach)",
+                first_line.chars().take(60).collect::<String>()
+            );
+        }
+
+        let (answer_tx, answer_rx) = mpsc::channel();
+        let request = {
+            let Ok(mut current) = state.lock() else {
+                return "(denied: subagent state unavailable)".to_owned();
+            };
+            current.status = AgentStatus::Waiting;
+            current.pending_command = Some(command.to_owned());
+            ApprovalRequest {
+                agent_id: current.id.clone(),
+                name: current.name.clone(),
+                command: command.to_owned(),
+                answer: answer_tx,
+            }
+        };
+        if self.inner.approval_tx.send(request).is_err() {
+            if let Ok(mut current) = state.lock() {
+                current.status = AgentStatus::Running;
+                current.pending_command = None;
+            }
+            return "(denied: approval prompt is unavailable)".to_owned();
+        }
+        let allowed = answer_rx.recv().unwrap_or(false);
+        if let Ok(mut current) = state.lock() {
+            current.status = AgentStatus::Running;
+            current.pending_command = None;
+        }
+        if allowed {
+            run_bash(command).unwrap_or_else(|error| format!("(command error: {error})"))
+        } else {
+            "(denied by user: use a different approach that doesn't need this permission)"
+                .to_owned()
+        }
+    }
+
+    /// Asks the user to approve each pending subagent command on the main terminal.
+    pub fn pump_permissions(&self) {
+        loop {
+            let request = {
+                let Ok(receiver) = self.inner.approval_rx.lock() else {
+                    return;
+                };
+                match receiver.try_recv() {
+                    Ok(request) => request,
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
+                }
+            };
+            println!(
+                "\n\x1b[31m[run? subagent]\x1b[0m\n{DIM}{} (subagent) wants to run:\x1b[0m\n\x1b[35m$ {}\x1b[0m",
+                request.name, request.command
+            );
+            print!("{DIM}allow? [y/N] \x1b[0m");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut answer = String::new();
+            let allowed = match std::io::stdin().read_line(&mut answer) {
+                Ok(read) if read > 0 => {
+                    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+                }
+                // EOF or read error: Python's EOFError path prints a newline and denies.
+                _ => {
+                    println!();
+                    false
+                }
+            };
+            let _ = request.answer.send(allowed);
+            let _ = request.agent_id;
+        }
+    }
+
+    pub fn status_lines(&self) -> Vec<String> {
+        let Ok(agents) = self.inner.agents.lock() else {
+            return Vec::new();
+        };
+        agents
+            .iter()
+            .filter_map(|record| {
+                let state = record.state.lock().ok()?;
+                let mut line = format!("[{}] {}: {}", state.id, state.name, state.status.as_str());
+                if state.status == AgentStatus::Waiting {
+                    let command = state.pending_command.as_deref().unwrap_or_default();
+                    line.push_str(&format!(
+                        " — needs approval: {}",
+                        command.chars().take(50).collect::<String>()
+                    ));
+                } else if state.status == AgentStatus::Done {
+                    line.push_str(&format!(" ({})", chrono::Local::now().format("%H:%M:%S")));
+                }
+                Some(line)
+            })
+            .collect()
+    }
+
+    pub fn busy_names(&self) -> Vec<String> {
+        let Ok(agents) = self.inner.agents.lock() else {
+            return Vec::new();
+        };
+        agents
+            .iter()
+            .filter_map(|record| {
+                let state = record.state.lock().ok()?;
+                matches!(state.status, AgentStatus::Running | AgentStatus::Waiting)
+                    .then(|| state.name.clone())
+            })
+            .collect()
+    }
+
+    pub fn has_agents(&self) -> bool {
+        self.inner
+            .agents
+            .lock()
+            .is_ok_and(|agents| !agents.is_empty())
+    }
+
+    pub fn status_report(&self) -> String {
+        let Ok(agents) = self.inner.agents.lock() else {
+            return "(subagent registry unavailable)".to_owned();
+        };
+        if agents.is_empty() {
+            return "No subagents have been spawned.".to_owned();
+        }
+        agents
+            .iter()
+            .filter_map(|record| {
+                let state = record.state.lock().ok()?;
+                let mut line = format!("[{}] {}: {}", state.id, state.name, state.status.as_str());
+                if state.status == AgentStatus::Waiting {
+                    line.push_str(&format!(
+                        " — needs approval: {}",
+                        state
+                            .pending_command
+                            .as_deref()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(50)
+                            .collect::<String>()
+                    ));
+                }
+                if state.status == AgentStatus::Done {
+                    line.push_str(&format!(" ({})", chrono::Local::now().format("%H:%M:%S")));
+                }
+                if let Some(result) = &state.result {
+                    line.push_str(&format!(
+                        "\n  result: {}",
+                        result.chars().take(1500).collect::<String>()
+                    ));
+                }
+                Some(line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Joins every spawned subagent; used at the end of headless runs.
+    pub fn wait_all(&self) {
+        let handles = {
+            let Ok(mut agents) = self.inner.agents.lock() else {
+                return;
+            };
+            agents
+                .iter_mut()
+                .filter_map(|record| record.join.take())
+                .collect::<Vec<_>>()
+        };
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn string_arg<'a>(args: &'a Map<String, Value>, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn test_config() -> Config {
+        let dir = crate::test_support::temp_dir("subagents");
+        fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://127.0.0.1:1/v1","model":"test","api_key":"test"}"#,
+        )
+        .unwrap();
+        let config = Config::load_from(&dir).unwrap();
+        let _ = fs::remove_dir_all(dir);
+        config
+    }
+
+    #[test]
+    fn status_is_empty_before_any_subagent_is_spawned() {
+        let config = test_config();
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider, config, false);
+        assert_eq!(manager.status_report(), "No subagents have been spawned.");
+        assert!(!manager.has_agents());
+    }
+
+    #[test]
+    fn spawn_tool_requires_a_nonempty_task() {
+        let config = test_config();
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider, config, false);
+        assert_eq!(
+            manager.handle_tool("spawn_subagent", &Map::new()),
+            "(error: 'task' is required)"
+        );
+    }
+}

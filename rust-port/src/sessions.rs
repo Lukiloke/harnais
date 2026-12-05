@@ -1,0 +1,706 @@
+//! Session persistence: autosave, resume, export, and import.
+//!
+//! The live state of an interactive session is the message list plus a few
+//! settings. Files are versioned and written atomically, so a crash never
+//! leaves a truncated session behind. Loading sanitizes the message tail: an
+//! assistant tool call without its tool result is rejected by every
+//! OpenAI-compatible API, so incomplete exchanges are repaired or trimmed
+//! before the context is sent again.
+
+use anyhow::{bail, Context, Result};
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    env,
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use crate::{
+    atomic,
+    provider::{FunctionCall, Message, ToolCall, SYSTEM},
+};
+
+pub const VERSION: u64 = 1;
+/// Autosave target, overwritten after every turn.
+pub const CURRENT: &str = "current.json";
+/// An import is data, but not that much data.
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Settings that travel with a session file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `None` means the key was absent; `Some(None)` means thinking was off.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_thinking",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub thinking_level: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
+}
+
+impl SessionSettings {
+    /// Parses settings field by field, so one malformed field cannot discard the others.
+    fn from_value(value: &Value) -> Self {
+        let Some(fields) = value.as_object() else {
+            return Self::default();
+        };
+        let model = fields
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let thinking_level = match fields.get("thinking_level") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(level)) => Some(Some(level.clone())),
+            Some(_) => None,
+        };
+        let permissions = fields
+            .get("permissions")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Self {
+            model,
+            thinking_level,
+            permissions,
+        }
+    }
+}
+
+/// Distinguishes an absent `thinking_level` from an explicit `null` (thinking off).
+fn deserialize_thinking<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+#[derive(Serialize)]
+struct SessionFile<'a> {
+    version: u64,
+    saved_at: String,
+    settings: &'a SessionSettings,
+    messages: &'a [Message],
+}
+
+/// Owns the directory sessions are read from and written to.
+#[derive(Clone, Debug)]
+pub struct SessionStore {
+    dir: PathBuf,
+}
+
+impl Default for SessionStore {
+    fn default() -> Self {
+        Self {
+            dir: default_sessions_dir(),
+        }
+    }
+}
+
+impl SessionStore {
+    #[cfg(test)]
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Creates the sessions directory, keeping the OS error when that fails.
+    ///
+    /// The error is part of the message on purpose: "could not create" alone
+    /// cannot be acted on, while "Access is denied (os error 5)" tells the
+    /// user the home directory is read-only, locked, or a file.
+    fn ready_dir(&self) -> io::Result<&Path> {
+        fs::create_dir_all(&self.dir)?;
+        Ok(&self.dir)
+    }
+
+    /// Atomically writes `messages` to `dir/name`, replacing any previous file.
+    pub fn save(
+        &self,
+        messages: &[Message],
+        name: &str,
+        settings: &SessionSettings,
+    ) -> Result<PathBuf> {
+        self.ready_dir()
+            .with_context(|| format!("could not create {}", self.dir.display()))?;
+        let target = self.dir.join(name);
+        let payload = SessionFile {
+            version: VERSION,
+            saved_at: timestamp("%Y-%m-%dT%H:%M:%S"),
+            settings,
+            messages,
+        };
+        let bytes = serde_json::to_vec(&payload).context("could not encode session")?;
+        atomic::write_atomic(&target, &bytes, atomic::Options::STRICT)?;
+        Ok(target)
+    }
+
+    /// Loads and sanitizes a session. The stored system prompt is always replaced.
+    pub fn load(
+        &self,
+        path: &Path,
+        settings_out: Option<&mut SessionSettings>,
+    ) -> Result<Vec<Message>> {
+        let raw = read_limited(path)?;
+        let data = validate(&raw)?;
+        if let Some(settings_out) = settings_out {
+            if let Some(settings) = data.get("settings") {
+                *settings_out = SessionSettings::from_value(settings);
+            }
+        }
+        let messages = data
+            .get("messages")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |messages| sanitize(messages));
+        let mut clean = Vec::with_capacity(messages.len() + 1);
+        clean.push(Message::system(SYSTEM));
+        clean.extend(messages);
+        Ok(clean)
+    }
+
+    /// Saved sessions newest-first: `(modified, filename)`. Tolerates a missing directory.
+    pub fn list(&self) -> Vec<(SystemTime, String)> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut sessions = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".json") || name.starts_with(".tmp-") {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = metadata.modified() else {
+                continue;
+            };
+            sessions.push((modified, name));
+        }
+        sessions.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+        sessions
+    }
+}
+
+/// Turns arbitrary parsed JSON into a valid OpenAI message list.
+///
+/// - drops anything that is not an object or has no usable role/content
+/// - keeps an assistant message with tool_calls only when every call is
+///   answered by a following tool message; otherwise its text (if any) is
+///   kept as a plain assistant message and the orphans are dropped
+/// - always returns at least one message
+pub fn sanitize(messages: &[Value]) -> Vec<Message> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < messages.len() {
+        let Some(message) = messages[index].as_object() else {
+            index += 1;
+            continue;
+        };
+        let role = message.get("role").and_then(Value::as_str);
+        if role == Some("assistant") && message.get("tool_calls").is_some_and(Value::is_array) {
+            let (calls, call_ids) = parse_tool_calls(message.get("tool_calls"));
+            let mut following = index + 1;
+            let mut tool_messages = Vec::new();
+            let mut answered = std::collections::HashSet::new();
+            let mut duplicate_answer = false;
+            while following < messages.len() {
+                let Some(candidate) = messages[following].as_object() else {
+                    break;
+                };
+                if candidate.get("role").and_then(Value::as_str) != Some("tool") {
+                    break;
+                }
+                if let (Some(id), Some(content)) = (
+                    candidate.get("tool_call_id").and_then(Value::as_str),
+                    candidate.get("content").and_then(Value::as_str),
+                ) {
+                    if !answered.insert(id.to_owned()) {
+                        duplicate_answer = true;
+                    }
+                    tool_messages.push(Message::tool(id, content));
+                }
+                following += 1;
+            }
+            if !call_ids.is_empty()
+                && !duplicate_answer
+                && call_ids
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == call_ids.len()
+                && call_ids.iter().all(|id| answered.contains(id))
+            {
+                let content = message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                out.push(Message::assistant(content, calls));
+                // Only the answers to *this* message's calls: a stray tool
+                // message sitting in the same block would be an orphan, and
+                // the provider rejects a tool result nobody asked for.
+                out.extend(tool_messages.into_iter().filter(|message| match message {
+                    Message::Tool { tool_call_id, .. } => {
+                        call_ids.iter().any(|id| id == tool_call_id)
+                    }
+                    _ => false,
+                }));
+            } else if let Some(content) = message.get("content").and_then(Value::as_str) {
+                if !content.trim().is_empty() {
+                    out.push(Message::assistant(Some(content.to_owned()), Vec::new()));
+                }
+            }
+            index = following;
+            continue;
+        }
+        if matches!(role, Some("user" | "assistant")) {
+            if let Some(content) = message.get("content").and_then(Value::as_str) {
+                if !content.is_empty() {
+                    out.push(if role == Some("user") {
+                        Message::user(content)
+                    } else {
+                        Message::assistant(Some(content.to_owned()), Vec::new())
+                    });
+                }
+            }
+        }
+        index += 1;
+    }
+    if out.is_empty() {
+        out.push(Message::user("(restored session)"));
+    }
+    out
+}
+
+fn parse_tool_calls(value: Option<&Value>) -> (Vec<ToolCall>, Vec<String>) {
+    let mut calls = Vec::new();
+    let mut ids = Vec::new();
+    let Some(entries) = value.and_then(Value::as_array) else {
+        return (calls, ids);
+    };
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(function) = entry.get("function").and_then(Value::as_object) else {
+            continue;
+        };
+        let (Some(name), Some(arguments)) = (
+            function.get("name").and_then(Value::as_str),
+            function.get("arguments").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let kind = entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("function")
+            .to_owned();
+        ids.push(id.to_owned());
+        calls.push(ToolCall {
+            id: id.to_owned(),
+            kind,
+            function: FunctionCall {
+                name: name.to_owned(),
+                arguments: arguments.to_owned(),
+            },
+        });
+    }
+    (calls, ids)
+}
+
+fn read_limited(path: &Path) -> Result<Vec<u8>> {
+    let file = File::open(path).map_err(|error| anyhow::anyhow!("cannot read file: {error}"))?;
+    let mut raw = Vec::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|error| anyhow::anyhow!("cannot read file: {error}"))?;
+    if raw.len() as u64 > MAX_FILE_BYTES {
+        bail!("file too large to be a session");
+    }
+    Ok(raw)
+}
+
+fn validate(raw: &[u8]) -> Result<Value> {
+    let data: Value =
+        serde_json::from_slice(raw).map_err(|error| anyhow::anyhow!("not valid JSON: {error}"))?;
+    let Some(object) = data.as_object() else {
+        bail!("unknown or missing session version");
+    };
+    if object.get("version").and_then(Value::as_u64) != Some(VERSION) {
+        bail!("unknown or missing session version");
+    }
+    if !object.get("messages").is_some_and(Value::is_array) {
+        bail!("'messages' is not a list");
+    }
+    Ok(data)
+}
+
+/// Writes an explicit export file (not an autosave slot).
+pub fn export(messages: &[Message], settings: &SessionSettings, path: &Path) -> Result<()> {
+    let payload = SessionFile {
+        version: VERSION,
+        saved_at: timestamp("%Y-%m-%dT%H:%M:%S"),
+        settings,
+        messages,
+    };
+    let text = serde_json::to_string(&payload).context("could not encode session")?;
+    fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// Expands a leading `~` (the only form used by the interactive commands).
+pub fn expand_user(path: &str) -> PathBuf {
+    if path == "~" {
+        if let Some(home) = home_dir() {
+            return home;
+        }
+    }
+    let rest = path.strip_prefix("~/").or_else(|| {
+        #[cfg(windows)]
+        {
+            path.strip_prefix("~\\")
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    });
+    if let (Some(rest), Some(home)) = (rest, home_dir()) {
+        return home.join(rest);
+    }
+    PathBuf::from(path)
+}
+
+/// Turns user input into a safe session filename.
+pub fn named(name: &str) -> String {
+    let mut slug = String::new();
+    let mut separator = false;
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '_' | '-') {
+            if separator && !slug.is_empty() {
+                slug.push('-');
+            }
+            separator = false;
+            slug.push(character.to_ascii_lowercase());
+        } else {
+            separator = true;
+        }
+    }
+    // Python strips leading and trailing hyphens after substitution; keep
+    // explicitly typed hyphens inside the name but not at its boundaries.
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        format!("{}.json", timestamp("%Y%m%d-%H%M%S"))
+    } else {
+        format!("{slug}.json")
+    }
+}
+
+fn timestamp(format: &str) -> String {
+    Local::now().format(format).to_string()
+}
+
+fn default_sessions_dir() -> PathBuf {
+    home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".harnais")
+        .join("sessions")
+}
+
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("USERPROFILE")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let drive = env::var_os("HOMEDRIVE")?;
+                let path = env::var_os("HOMEPATH")?;
+                Some(PathBuf::from(drive).join(path))
+            })
+            .or_else(|| env::var_os("HOME").map(PathBuf::from))
+    }
+    #[cfg(not(windows))]
+    {
+        env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::temp_dir;
+    use serde_json::json;
+
+    fn user(text: &str) -> Value {
+        json!({"role": "user", "content": text})
+    }
+
+    fn store() -> (SessionStore, PathBuf) {
+        let path = temp_dir("sessions");
+        (SessionStore::new(&path), path)
+    }
+
+    #[test]
+    fn sanitize_drops_unanswered_tool_calls() {
+        let messages = vec![
+            user("hi"),
+            json!({"role": "assistant", "content": "thinking", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+            ]}),
+        ];
+        let clean = sanitize(&messages);
+        assert_eq!(
+            clean,
+            vec![
+                Message::user("hi"),
+                Message::assistant(Some("thinking".into()), Vec::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sanitize_keeps_complete_tool_exchange() {
+        let messages = vec![
+            user("hi"),
+            json!({"role": "assistant", "content": null, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+            ]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "one"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "two"}),
+        ];
+        let clean = sanitize(&messages);
+        assert_eq!(clean.len(), 4);
+        assert!(
+            matches!(&clean[1], Message::Assistant { content: None, tool_calls } if tool_calls.len() == 2)
+        );
+        assert_eq!(clean[2], Message::tool("c1", "one"));
+        assert_eq!(clean[3], Message::tool("c2", "two"));
+    }
+
+    #[test]
+    fn sanitize_duplicate_call_ids_do_not_validate_exchange() {
+        let messages = vec![
+            json!({"role": "assistant", "content": null, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}},
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+            ]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "one"}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "duplicate"}),
+        ];
+        assert_eq!(
+            sanitize(&messages),
+            vec![Message::user("(restored session)")]
+        );
+    }
+
+    #[test]
+    fn sanitize_partial_results_keeps_answered_drops_orphans() {
+        let messages = vec![
+            json!({"role": "assistant", "content": "partial", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}},
+                {"id": "c2", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+            ]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "one"}),
+            user("next"),
+        ];
+        assert_eq!(
+            sanitize(&messages),
+            vec![
+                Message::assistant(Some("partial".into()), Vec::new()),
+                Message::user("next")
+            ]
+        );
+    }
+
+    #[test]
+    fn sanitize_drops_garbage_and_orphan_tool_message() {
+        let messages = vec![
+            json!("nope"),
+            json!(42),
+            json!({"role": "tool", "tool_call_id": "x", "content": "orphan"}),
+            json!({"role": "assistant"}),
+            json!({"content": "no role"}),
+            user("real"),
+        ];
+        assert_eq!(sanitize(&messages), vec![Message::user("real")]);
+    }
+
+    #[test]
+    fn sanitize_always_returns_something() {
+        let restored = vec![Message::user("(restored session)")];
+        assert_eq!(sanitize(&[]), restored);
+        assert_eq!(sanitize(&[Value::Null, json!({}), json!([])]), restored);
+    }
+
+    #[test]
+    fn save_load_roundtrip_with_settings() {
+        let (store, dir) = store();
+        let messages = vec![Message::system("old-system"), Message::user("hi")];
+        let settings = SessionSettings {
+            model: Some("test-model".into()),
+            thinking_level: Some(Some("low".into())),
+            permissions: Some("excluded".into()),
+        };
+        let path = store.save(&messages, "t.json", &settings).expect("save");
+        let mut loaded_settings = SessionSettings::default();
+        let loaded = store.load(&path, Some(&mut loaded_settings)).expect("load");
+        assert_eq!(loaded[0], Message::system(SYSTEM));
+        assert_eq!(&loaded[1..], &messages[1..]);
+        assert_eq!(loaded_settings, settings);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn thinking_off_roundtrips_as_null_not_missing() {
+        let (store, dir) = store();
+        let settings = SessionSettings {
+            model: Some("m".into()),
+            thinking_level: Some(None),
+            permissions: Some("allow".into()),
+        };
+        let path = store
+            .save(&[Message::user("hi")], "off.json", &settings)
+            .expect("save");
+        let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["settings"]["thinking_level"], Value::Null);
+        let mut loaded = SessionSettings::default();
+        store.load(&path, Some(&mut loaded)).unwrap();
+        assert_eq!(loaded.thinking_level, Some(None));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn malformed_settings_field_does_not_discard_valid_ones() {
+        let settings = SessionSettings::from_value(&json!({
+            "model": ["not", "a", "string"],
+            "thinking_level": "low",
+            "permissions": 42
+        }));
+        assert_eq!(settings.model, None);
+        assert_eq!(settings.thinking_level, Some(Some("low".to_owned())));
+        assert_eq!(settings.permissions, None);
+        assert_eq!(
+            SessionSettings::from_value(&json!(null)),
+            SessionSettings::default()
+        );
+    }
+
+    #[test]
+    fn load_rejects_bad_files() {
+        let (store, dir) = store();
+        let cases = [
+            ("broken.json", b"{not json".to_vec()),
+            (
+                "wrongversion.json",
+                br#"{"version": 99, "messages": []}"#.to_vec(),
+            ),
+            ("noversion.json", b"{}".to_vec()),
+            ("nomessages.json", br#"{"version": 1}"#.to_vec()),
+        ];
+        for (name, raw) in cases {
+            let path = dir.join(name);
+            fs::write(&path, raw).unwrap();
+            assert!(
+                store.load(&path, None).is_err(),
+                "{name} should have failed"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn load_rejects_a_session_larger_than_the_import_limit() {
+        let (store, dir) = store();
+        let path = dir.join("oversized.json");
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_FILE_BYTES + 1).unwrap();
+        assert_eq!(
+            store.load(&path, None).unwrap_err().to_string(),
+            "file too large to be a session"
+        );
+    }
+
+    #[test]
+    fn save_is_atomic_and_cleans_temp() {
+        let (store, dir) = store();
+        store
+            .save(&[Message::user("a")], "t.json", &SessionSettings::default())
+            .unwrap();
+        store
+            .save(&[Message::user("b")], "t.json", &SessionSettings::default())
+            .unwrap();
+        let raw: Value = serde_json::from_slice(&fs::read(dir.join("t.json")).unwrap()).unwrap();
+        assert_eq!(raw["messages"].as_array().unwrap()[0]["content"], "b");
+        assert!(!fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp-")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn list_sessions_is_newest_first_and_named_slugs_input() {
+        let (store, dir) = store();
+        assert!(store.list().is_empty());
+        store
+            .save(&[], "a.json", &SessionSettings::default())
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store
+            .save(&[], "b.json", &SessionSettings::default())
+            .unwrap();
+        let names: Vec<String> = store.list().into_iter().map(|(_, name)| name).collect();
+        assert_eq!(names, vec!["b.json", "a.json"]);
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(named("My Cool Session!!"), "my-cool-session.json");
+        assert!(named("///").ends_with(".json"));
+        assert_eq!(named("  a__b  "), "a__b.json");
+        assert_eq!(named("--edge--"), "edge.json");
+        assert!(!named("---").starts_with('-'));
+    }
+
+    #[test]
+    fn every_save_gets_a_fresh_temp_file() {
+        let (store, dir) = store();
+        // Back-to-back autosaves used to collide on one temp name and fail.
+        for round in 0..250 {
+            store
+                .save(
+                    &[Message::user(round.to_string())],
+                    CURRENT,
+                    &SessionSettings::default(),
+                )
+                .expect("autosave");
+        }
+        let raw: Value = serde_json::from_slice(&fs::read(dir.join(CURRENT)).unwrap()).unwrap();
+        assert_eq!(raw["messages"][0]["content"], "249");
+        assert!(!fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".tmp-")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_directory_lists_nothing() {
+        let path = temp_dir("sessions").join("absent");
+        assert!(SessionStore::new(path).list().is_empty());
+    }
+}
