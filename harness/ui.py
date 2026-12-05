@@ -14,7 +14,8 @@ from harness.tools import MODES
 
 # ── Input ────────────────────────────────────────────────────────────────────
 COMMANDS = ["/exit", "/clear", "/continue", "/help", "/think", "/permissions",
-            "/subagents", "/save", "/resume", "/sessions", "/export", "/import"]
+            "/subagents", "/session"]
+SESSION_SUBS = ["resume", "export", "import"]
 
 
 class CommandCompleter(Completer):
@@ -27,6 +28,15 @@ class CommandCompleter(Completer):
             for mode in ("perm", *MODES):
                 if mode.startswith(arg):
                     yield Completion(mode, start_position=-len(arg))
+            return
+        if text.startswith("/session"):
+            if " " not in text:
+                yield Completion("session", start_position=-len("session"))
+                return
+            arg = text.split(" ", 1)[1]
+            for sub in SESSION_SUBS:
+                if sub.startswith(arg):
+                    yield Completion(sub, start_position=-len(arg))
             return
         if (text.startswith("/think") or text.startswith("/permissions")) and " " in text:
             arg = text.split(" ", 1)[1]
