@@ -2,13 +2,15 @@
 bottom line of the terminal.
 
 Why this works while the model is streaming (and not just between turns):
-the bottom line is reserved with a kernel-level ANSI scroll region
-(DECSTBM). The terminal refuses to scroll that line, so no matter how much
-output arrives — streamed markdown, tool panels, the prompt — it can never
-cover the bar. The bar is drawn once at startup and only rewritten when
-something may have touched it (after console.clear, on terminal resize,
-after config changes); there is no redraw loop, so it adds no flicker and
-no cursor traffic during streaming.
+the bottom lines are reserved with a kernel-level ANSI scroll region
+(DECSTBM). The terminal refuses to scroll the reserved rows, so no matter
+how much output arrives — streamed markdown, tool panels, the prompt — it
+can never cover the bar or the 2-line gap above it (the typing prompt
+therefore always sits at least 2 rows above the bar, even when the
+context has filled the screen). The bar is drawn once at startup and only
+rewritten when something may have touched it (after console.clear, on
+terminal resize, after config changes); there is no redraw loop, so it
+adds no flicker and no cursor traffic during streaming.
 
 Everything here is a no-op when stdout is not a TTY (headless runs, pipes).
 """
@@ -17,6 +19,8 @@ import sys
 import threading
 
 from harness.config import cfg
+
+GAP_ROWS = 2  # blank rows kept between the typing prompt and the bar
 
 _active = False
 _lock = threading.Lock()
@@ -28,6 +32,11 @@ _HOME = os.path.expanduser("~")
 WHITE_BAR = "\x1b[1;30;107m"  # bold black on bright white
 
 _thread_local = threading.local()
+
+
+def reserved_rows() -> int:
+    """Rows taken from the terminal by the bar machinery (gap + bar)."""
+    return GAP_ROWS + 1
 
 
 def _write_raw(s: str) -> None:
@@ -110,7 +119,9 @@ def _write_region(rows: int) -> None:
     # DECSTBM homes the cursor on virtually every terminal — save/restore
     # around it, or the next print starts at the top of the screen and
     # overwrites the whole transcript (looks exactly like /clear).
-    _write_raw(f"\x1b7\x1b[1;{rows - 1}r\x1b8")  # scroll region: rows 1..H-1
+    # The region ends GAP_ROWS above the bar, so the cursor — and with it
+    # the typing prompt — can never enter the gap rows or the bar line.
+    _write_raw(f"\x1b7\x1b[1;{rows - 1 - GAP_ROWS}r\x1b8")  # rows 1..H-1-GAP
 
 
 def enable() -> None:
@@ -120,8 +131,8 @@ def enable() -> None:
     if not sys.stdout.isatty() or os.environ.get("TERM") == "dumb":
         return
     cols, rows = _term_size()
-    if rows < 4:
-        return  # too small to reserve a line sensibly
+    if rows < reserved_rows() + 2:
+        return  # too small to reserve rows sensibly
     with _lock:
         _write_region(rows)
     _active = True
@@ -142,33 +153,6 @@ def disable() -> None:
         _write_raw(f"\x1b[{rows};1H\x1b[r\n")  # below region, then reset
 
 
-def pause() -> None:
-    """Release the scroll region for the prompt phase: prompt_toolkit's diff
-    renderer walks the cursor with relative moves and is incompatible with
-    an active region (its CPR-racy first render scrolls the transcript
-    away). With full margins it behaves like in any normal REPL."""
-    if not _active:
-        return
-    with _lock:
-        _write_raw("\x1b7\x1b[r\x1b8")  # reset margins, keep cursor in place
-
-
-def unpause() -> None:
-    """Re-reserve the bottom line after the prompt phase and redraw the
-    bar (prompt_toolkit's exit erase may have wiped it)."""
-    global _last_size
-    if not _active:
-        return
-    cols, rows = _term_size()
-    if rows < 4:
-        disable()
-        return
-    with _lock:
-        _write_region(rows)
-    _last_size = (cols, rows)
-    repaint()
-
-
 def sync() -> None:
     """Re-check the terminal size (cheap; call between turns). After a
     resize, re-reserve the region and redraw the bar."""
@@ -178,7 +162,7 @@ def sync() -> None:
     cols, rows = _term_size()
     if (cols, rows) == _last_size:
         return
-    if rows < 4:
+    if rows < reserved_rows() + 2:
         disable()
         return
     with _lock:

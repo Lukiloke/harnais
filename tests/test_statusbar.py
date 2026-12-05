@@ -37,7 +37,8 @@ from fake_server import make_server  # noqa: E402
 
 ROWS, COLS = 30, 100
 BAR_ROW = ROWS - 1                        # 0-indexed last screen row
-REGION = f"\x1b[1;{ROWS - 1}r".encode()   # scroll region reserving the last line
+GAP_ROWS = 2                              # blank rows kept above the bar
+REGION = f"\x1b[1;{ROWS - 1 - GAP_ROWS}r".encode()  # rows 1..H-1-GAP
 CPR_REQ = b"\x1b[6n"                      # cursor-position request
 CPR_ANS = "\x1b[5;1R".encode()            # our canned answer (like a real terminal)
 
@@ -74,7 +75,6 @@ def test_statusbar_end_to_end() -> None:
     stream = pyte.ByteStream(screen)
     raw = bytearray()
     answered = 0
-    deadline = time.time() + 30
 
     def pump(seconds: float = 0.2) -> None:
         """Drain the pty into the emulator, answering cursor-position
@@ -97,9 +97,10 @@ def test_statusbar_end_to_end() -> None:
                 answered += 1
                 os.write(master, f"\x1b[{screen.cursor.y + 1};{screen.cursor.x + 1}R".encode())
 
-    def read_until(needle: bytes) -> bool:
+    def read_until(needle: bytes, timeout: float = 30) -> bool:
         """Pump until `needle` appears in the raw stream or the deadline hits."""
-        while time.time() < deadline:
+        end = time.time() + timeout
+        while time.time() < end:
             if needle in raw:
                 return True
             pump(0.2)
@@ -127,6 +128,12 @@ def test_statusbar_end_to_end() -> None:
     def banner_tail_visible() -> bool:
         """The banner's last art line — gone only after a huge wipe."""
         return any("╚═╝  ╚═╝" in row for row in screen.display[:20])
+
+    def gap_rows_blank() -> bool:
+        """The GAP_ROWS rows between the prompt area and the bar must stay
+        blank — that is the whole point of the reserved gap."""
+        return all(not screen.display[r].strip()
+                   for r in range(ROWS - 1 - GAP_ROWS, ROWS - 1))
 
     try:
         # 1 + 2: startup — region reserved, bar visibly on the last row
@@ -167,6 +174,9 @@ def test_statusbar_end_to_end() -> None:
             f"transcript scrolled/wiped excessively: anchor now at row {a1}"
         assert "tell me" in "".join(screen.display), \
             "earlier prompt text no longer on screen"
+        assert gap_rows_blank(), \
+            f"gap rows above the bar are not blank: " \
+            f"{[screen.display[r] for r in range(ROWS - 1 - GAP_ROWS, ROWS - 1)]!r}"
 
         # 5: config change reflects on the bar right away
         os.write(master, b"/think low\r")
@@ -175,7 +185,26 @@ def test_statusbar_end_to_end() -> None:
         assert bar_visible("thinking: low"), \
             f"bar shows old thinking level: {screen.display[BAR_ROW]!r}"
 
-        # 6: exit releases the region
+        # 6: fill the whole screen with output, then check the typing line
+        # keeps its gap: the prompt must land at most on row H-1-GAP with
+        # the GAP_ROWS rows above the bar still blank (the original ask)
+        for _ in range(ROWS * 2):  # far more lines than the screen holds
+            os.write(master, b"hello there\r")
+            if not read_until(b"hello there", timeout=10):
+                break
+            pump(0.15)
+        pump(1.5)
+        prompt_row = next((i for i, row in enumerate(screen.display)
+                           if row.strip().startswith("▸")), None)
+        assert prompt_row is not None, "no typing prompt on screen"
+        assert prompt_row <= ROWS - 1 - GAP_ROWS - 1, \
+            f"prompt on row {prompt_row + 1}, too close to the bar"
+        assert gap_rows_blank(), \
+            f"gap rows above the bar are not blank after full-screen fill: " \
+            f"{[screen.display[r] for r in range(ROWS - 1 - GAP_ROWS, ROWS - 1)]!r}"
+        assert bar_visible("thinking: low"), "bar lost during full-screen fill"
+
+        # 7: exit releases the region
         pump(2.0)
         os.write(master, b"\x04")  # Ctrl-D
         pump(5.0)
