@@ -137,9 +137,10 @@ def _completion_key_bindings() -> KeyBindings:
     @kb.add("tab")
     def _(event):
         buf = event.app.current_buffer
-        if buf.complete_state:
-            # Menu already open: accept the highlighted completion.
-            buf.apply_completion(buf.complete_state.current_completion)
+        completion = buf.complete_state.current_completion if buf.complete_state else None
+        if completion is not None:
+            # Menu already open with a highlighted entry: accept it.
+            buf.apply_completion(completion)
         else:
             # Open the menu with the first entry highlighted.
             buf.start_completion(select_first=True)
