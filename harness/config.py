@@ -73,14 +73,19 @@ def _first_run_wizard() -> dict:
 
 load_env()
 _cfg_path = _find("config.json")
+_cfg_global = os.path.join(os.path.expanduser("~/.config/harnais"), "config.json")
 try:
-    if _cfg_path is None:
+    cfg = {}
+    if _cfg_path is None and not os.path.isfile(_cfg_global):
         if "--headless" in sys.argv:
             sys.exit("config.json not found — run harnais once interactively to set it up.")
         cfg = _first_run_wizard()
     else:
-        with open(_cfg_path) as f:
-            cfg = json.load(f)
+        # merge: global first, then local overrides it field by field
+        for path in (_cfg_global, _cfg_path):
+            if path and os.path.isfile(path):
+                with open(path) as f:
+                    cfg.update(json.load(f))
 except (OSError, json.JSONDecodeError) as e:
     looked = ", ".join(_config_candidates())
     sys.exit(f"config.json not found or invalid (looked in: {looked}): {e}")

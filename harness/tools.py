@@ -2,10 +2,12 @@ import json
 import os
 import signal
 import subprocess
+import threading
 
 from rich.panel import Panel
 from rich.text import Text
 
+from harness import statusbar
 from harness.render import ACCENT, DIM, console
 
 # ── Tool loop ────────────────────────────────────────────────────────────────
@@ -35,9 +37,11 @@ def dispatch_tool(name: str, args: dict, run_command) -> tuple[str, str]:
     return command, run_command(command)
 
 
-def run_bash(command: str) -> str:
+def run_bash(command: str, interrupt: threading.Event | None = None) -> str:
     """Run a command, return stdout and stderr with the exit code (tail kept).
-    The child runs in its own process group so timeout/interrupt can kill it all."""
+    The child runs in its own process group so timeout/interrupt can kill it all.
+    With `interrupt` (chat worker), the wait polls the event so a Ctrl+C on
+    the main prompt can kill a running command mid-flight."""
     proc = subprocess.Popen(command, shell=True, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, errors="replace",
                             start_new_session=True)
@@ -49,11 +53,30 @@ def run_bash(command: str) -> str:
             pass
 
     try:
-        out, err = proc.communicate(timeout=60)
+        if interrupt is None:
+            out, err = proc.communicate(timeout=60)
+        else:
+            waited = 0.0
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if interrupt.is_set():
+                        kill_group()
+                        proc.communicate()
+                        raise KeyboardInterrupt  # caller reports the interruption
+                    waited += 0.25
+                    if waited >= 60:
+                        kill_group()
+                        out, err = proc.communicate()
+                        break
     except subprocess.TimeoutExpired:
         kill_group()
         out, err = proc.communicate()
     except KeyboardInterrupt:
+        # Ctrl+C kills the command, then aborts the whole turn: re-raise so
+        # chat()'s tool-loop handler ends the turn with context intact.
         kill_group()
         proc.communicate()
         raise
@@ -117,10 +140,65 @@ def approved(command: str) -> bool:
 
 
 def confirm(command: str) -> bool:
-    """Ask before running anything not on the safe list."""
+    """Ask before running anything not on the safe list. Only used when no
+    pinned prompt is active (direct chat() calls); the interactive worker
+    path goes through request_permission() instead."""
     console.print(Panel(Text(command, style="italic " + ACCENT),
                         title="[run?]", title_align="left", border_style="red", padding=(0, 1)))
     try:
         return console.input(f"[{DIM}]run this? [y/N] [/]").strip().lower() in ("y", "yes")
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):
+        # Ctrl+C here declines just this command; the turn keeps going.
         return False
+
+
+# ── Queued permission requests (chat worker → main prompt) ─────────────
+# The chat worker can't read stdin (the pinned prompt owns the terminal),
+# so a y/n question is parked here and answered on the main prompt.
+
+class PermissionRequest:
+    """One command waiting for a y/n answer on the main prompt."""
+
+    def __init__(self, command: str):
+        self.command = command
+        self.granted = False
+        self.event = threading.Event()
+
+
+_pending: PermissionRequest | None = None
+_pending_lock = threading.Lock()
+
+
+def request_permission(command: str, interrupt: threading.Event | None = None) -> bool:
+    """Worker side: show the command and block until the main prompt answers."""
+    global _pending
+    from prompt_toolkit.application import get_app_or_none  # noqa: deferred import
+    app = get_app_or_none()
+    if app is None or not getattr(app, "_is_running", False):
+        return confirm(command)
+    req = PermissionRequest(command)
+    with _pending_lock:
+        _pending = req
+    # one-line ask on the status row above the prompt: a transcript insert
+    # here would desync the live streaming frame. The answer arrives as the
+    # next y/n input on the pinned prompt.
+    statusbar.note_write(f"? run: {command[:70]}  [y/N]")
+    while not req.event.wait(0.25):
+        if interrupt is not None and interrupt.is_set():
+            break  # the turn was interrupted: this counts as a denial
+    with _pending_lock:
+        if _pending is req:
+            _pending = None
+    return req.granted
+
+
+def pending_permission() -> PermissionRequest | None:
+    """Main-thread side: the request currently waiting for a y/n, if any."""
+    with _pending_lock:
+        return _pending
+
+
+def answer_permission(req: PermissionRequest, yes: bool) -> None:
+    """Main-thread side: grant or deny a waiting request."""
+    req.granted = yes
+    req.event.set()

@@ -37,8 +37,11 @@ from fake_server import make_server  # noqa: E402
 
 ROWS, COLS = 30, 100
 BAR_ROW = ROWS - 1                        # 0-indexed last screen row
-GAP_ROWS = 2                              # blank rows kept above the bar
-REGION = f"\x1b[1;{ROWS - 1 - GAP_ROWS}r".encode()  # rows 1..H-1-GAP
+GAP_ROWS = 2                              # blank rows kept between input row and bar
+INPUT_ROWS = 1                            # reserved row prompt_toolkit draws the prompt on
+SEPARATE_GAP = 2                          # blank rows between generation zone and input row
+INPUT_ROW = ROWS - 1 - GAP_ROWS - INPUT_ROWS      # its 0-indexed screen row
+REGION = f"\x1b[1;{ROWS - 1 - GAP_ROWS - INPUT_ROWS - SEPARATE_GAP}r".encode()
 CPR_REQ = b"\x1b[6n"                      # cursor-position request
 CPR_ANS = "\x1b[5;1R".encode()            # our canned answer (like a real terminal)
 
@@ -112,25 +115,13 @@ def test_statusbar_end_to_end() -> None:
     def banner_row() -> int | None:
         """Index of the first banner-art row (the banner string starts with
         a blank line, so its art begins one row below the top)."""
-        for i, row in enumerate(screen.display[:15]):
+        for i, row in enumerate(screen.display):
             if "██╗██╗" in row:
                 return i
         return None
 
-    def anchor_row() -> int | None:
-        """Index of a mid-banner art line — scrolls off only after the
-        upper art lines are gone."""
-        for i, row in enumerate(screen.display[:20]):
-            if "███████║" in row:
-                return i
-        return None
-
-    def banner_tail_visible() -> bool:
-        """The banner's last art line — gone only after a huge wipe."""
-        return any("╚═╝  ╚═╝" in row for row in screen.display[:20])
-
     def gap_rows_blank() -> bool:
-        """The GAP_ROWS rows between the prompt area and the bar must stay
+        """The GAP_ROWS rows between the input row and the bar must stay
         blank — that is the whole point of the reserved gap."""
         return all(not screen.display[r].strip()
                    for r in range(ROWS - 1 - GAP_ROWS, ROWS - 1))
@@ -158,6 +149,8 @@ def test_statusbar_end_to_end() -> None:
         # renderer walks LFs at the bottom = scroll)
         assert banner_row() == start_banner, \
             f"prompt phase scrolled the banner: was row {start_banner + 1}"
+        assert screen.display[INPUT_ROW].strip().startswith("▸"), \
+            "prompt left the anchored input row while typing"
 
         # 4: finish the input and stream a full answer; bar must survive it
         os.write(master, b"about python\r")
@@ -171,15 +164,16 @@ def test_statusbar_end_to_end() -> None:
         pump(1.0)
         assert bar_visible("fake-model"), \
             f"bar lost after streaming: {screen.display[BAR_ROW]!r}"
-        # the transcript must survive the turn: the banner tail must still
-        # be on screen, and natural scrolling must stay small (pt's exit
-        # render may scroll 1-2 rows; the old bugs wiped 10-17)
-        assert banner_tail_visible(), "transcript wiped during the turn"
-        a1 = anchor_row()
-        assert a1 is not None and start_banner - a1 <= 4, \
-            f"transcript scrolled/wiped excessively: anchor now at row {a1}"
+        # the transcript must survive the turn: the typed line scrolls up
+        # into the transcript and stays visible, the answer stays visible,
+        # and the prompt is back on the anchored input row (the old bugs
+        # wiped 10-17 rows or moved the prompt entirely)
         assert "tell me" in "".join(screen.display), \
-            "earlier prompt text no longer on screen"
+            "typed line scrolled away (transcript not kept)"
+        assert "programming" in "".join(screen.display), \
+            "answer not on screen after the turn"
+        assert screen.display[INPUT_ROW].strip().startswith("▸"), \
+            f"prompt not on the anchored input row: {screen.display[INPUT_ROW]!r}"
         assert gap_rows_blank(), \
             f"gap rows above the bar are not blank: " \
             f"{[screen.display[r] for r in range(ROWS - 1 - GAP_ROWS, ROWS - 1)]!r}"
@@ -200,11 +194,9 @@ def test_statusbar_end_to_end() -> None:
                 break
             pump(0.15)
         pump(1.5)
-        prompt_row = next((i for i, row in enumerate(screen.display)
-                           if row.strip().startswith("▸")), None)
-        assert prompt_row is not None, "no typing prompt on screen"
-        assert prompt_row <= ROWS - 1 - GAP_ROWS - 1, \
-            f"prompt on row {prompt_row + 1}, too close to the bar"
+        assert screen.display[INPUT_ROW].strip().startswith("▸"), \
+            f"prompt not on the anchored input row after full-screen fill: " \
+            f"{screen.display[INPUT_ROW]!r}"
         assert gap_rows_blank(), \
             f"gap rows above the bar are not blank after full-screen fill: " \
             f"{[screen.display[r] for r in range(ROWS - 1 - GAP_ROWS, ROWS - 1)]!r}"
