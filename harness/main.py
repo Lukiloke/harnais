@@ -274,7 +274,7 @@ def _slash_command(messages: list, command: str) -> bool:
 def _settings() -> dict:
     """Settings that travel with the session file."""
     return {"model": cfg.get("model"), "thinking_level": cfg.get("thinking_level"),
-            "permissions": tools.mode}
+            "permissions": tools.mode, "cwd": os.getcwd()}
 
 
 _autosave_file: str | None = None
@@ -295,6 +295,16 @@ def _apply_settings(settings: dict) -> None:
         cfg["thinking_level"] = settings["thinking_level"]
     if settings.get("permissions") in MODES:
         tools.mode = settings["permissions"]
+    cwd = settings.get("cwd")
+    if cwd and cwd != os.getcwd():
+        if os.path.isdir(cwd):
+            try:
+                os.chdir(cwd)
+                console.print(f"[{DIM}]· working directory: {cwd}[/]")
+            except OSError as e:
+                console.print(f"[{DIM}]· could not restore working directory: {e}[/]")
+        else:
+            console.print(f"[{DIM}]· session directory no longer exists: {cwd}[/]")
 
 
 def _confirm(msg: str) -> bool:

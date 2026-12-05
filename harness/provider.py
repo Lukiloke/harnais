@@ -249,4 +249,29 @@ def chat(messages: list, user: str | None = None,
         # from scratch instead of building on what it already said.
         messages.append({"role": "assistant", "content": content})
         return
-    console.print("[red]Stopped: too many tool rounds.[/red]")
+    _final_summary(messages)
+
+
+def _final_summary(messages: list) -> None:
+    """Budget exhausted: one last request WITHOUT tools asking the model to
+    report what it did and found, so a long task ends with a useful summary
+    instead of the round-cap message alone. The nudge stays out of the saved
+    context; the summary itself becomes the assistant's closing message."""
+    try:
+        nudge = {"role": "system", "content":
+                 "Tool budget exhausted. Stop working now. Write a concise "
+                 "final summary of exactly what you did, what you found, and "
+                 "what remains undone."}
+        extra = {THINK_ARG: cfg["thinking_level"]} if cfg.get("thinking_level") else {}
+        resp = client().chat.completions.create(
+            model=cfg["model"], messages=[*messages, nudge],
+            stream=False, extra_body=extra)  # no tools: budget is over
+        content = (resp.choices[0].message.content or "").strip()
+    except Exception as e:
+        console.print(f"[{DIM}]· summary request failed: {e}[/]")
+        content = ""
+    if content:
+        console.print(Padding(Markdown(content), (0, 0, 0, 2)))
+        messages.append({"role": "assistant", "content": content})
+    else:
+        console.print("[red]Stopped: too many tool rounds.[/red]")

@@ -41,6 +41,16 @@ class Handler(BaseHTTPRequestHandler):
         last = body["messages"][-1]["content"] or ""
         tool_round = "tool" in roles
 
+        if "Tool budget exhausted" in str(body["messages"]):
+            message = {"role": "assistant",
+                       "content": "Summary: attempted the task, stopped at the tool budget."}
+            payload = plain(message, "stop").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if "fail" in last:
             self.send_response(500)
             self.send_header("Content-Type", "application/json")
