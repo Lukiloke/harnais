@@ -244,11 +244,14 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     );
                     continue;
                 };
-                match config.save_permissions(mode, &current_cwd(&directory)) {
-                    Ok(()) => {
-                        println!("{DIM}permissions: {mode} (saved)\x1b[0m");
-                        statusbar::set_permissions(mode.as_str());
-                    }
+                let saved = config.save_permissions(mode, &current_cwd(&directory));
+                // `save_permissions` applies the mode in memory before writing
+                // the file, so the bar must follow even when persisting failed:
+                // the message promises "this session only", and the session
+                // really does use the new mode.
+                statusbar::set_permissions(mode.as_str());
+                match saved {
+                    Ok(()) => println!("{DIM}permissions: {mode} (saved)\x1b[0m"),
                     Err(error) => println!(
                         "\x1b[31mcannot save permissions: {error}\x1b[0m\n{DIM}permissions: {mode} (this session only)\x1b[0m"
                     ),
