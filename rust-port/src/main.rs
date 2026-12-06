@@ -24,7 +24,8 @@ use std::{
 };
 
 use commands::{
-    Command, EXPORT_USAGE, HELP, IMPORT_USAGE, PERMISSIONS_USAGE, SUBAGENTS_USAGE, THINK_USAGE,
+    Command, EXPORT_USAGE, HELP, IMPORT_USAGE, PERMISSIONS_USAGE, SESSION_USAGE, SUBAGENTS_USAGE,
+    THINK_USAGE,
 };
 use config::{Config, LEVELS};
 use provider::{Message, Provider, SYSTEM};
@@ -302,34 +303,50 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 update_statusbar(&config);
             }
             Command::Sessions => {
-                let found = store.list();
-                print_sessions(&found);
-                if found.is_empty() {
-                    continue;
-                }
-                print!("resume number [Enter to cancel] ");
-                let _ = io::stdout().flush();
-                let mut selection = String::new();
-                let selected = match io::stdin().read_line(&mut selection) {
-                    Ok(_) => selection
-                        .trim()
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|index| (1..=found.len().min(15)).contains(index))
-                        .and_then(|index| found.get(index - 1)),
-                    Err(_) => None,
+                resume_from_list(&mut messages, &mut config, &provider, &store, &subagents)?;
+                update_statusbar(&config);
+            }
+            Command::Session(argument) => {
+                let (sub, rest) = match argument.split_once(' ') {
+                    Some((sub, rest)) => (sub, rest.trim()),
+                    None => (argument, ""),
                 };
-                if let Some((_, name)) = selected {
-                    do_resume(
-                        &mut messages,
-                        &mut config,
-                        &provider,
-                        &store,
-                        &subagents,
-                        name.strip_suffix(".json").unwrap_or(name),
-                    )?;
-                } else {
-                    println!("{DIM}cancelled\x1b[0m");
+                match sub {
+                    "resume" => {
+                        if rest.is_empty() {
+                            resume_from_list(
+                                &mut messages,
+                                &mut config,
+                                &provider,
+                                &store,
+                                &subagents,
+                            )?;
+                        } else {
+                            do_resume(
+                                &mut messages,
+                                &mut config,
+                                &provider,
+                                &store,
+                                &subagents,
+                                rest,
+                            )?;
+                        }
+                    }
+                    "export" => {
+                        if rest.is_empty() {
+                            println!("{DIM}usage: /session export <file>\x1b[0m");
+                        } else {
+                            do_export(&messages, &config, &current_cwd(&directory), rest);
+                        }
+                    }
+                    "import" => {
+                        if rest.is_empty() {
+                            println!("{DIM}usage: /session import <file>\x1b[0m");
+                        } else {
+                            do_import(&mut messages, &mut config, &provider, &subagents, rest)?;
+                        }
+                    }
+                    _ => println!("{DIM}{SESSION_USAGE}\x1b[0m"),
                 }
                 update_statusbar(&config);
             }
@@ -469,6 +486,47 @@ fn confirm(message: &str) -> bool {
         Ok(_) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
         Err(_) => false,
     }
+}
+
+/// Lists saved sessions and resumes the one selected by number; used by both
+/// `/sessions` and `/session resume` without a name.
+fn resume_from_list(
+    messages: &mut Vec<Message>,
+    config: &mut Config,
+    provider: &Provider,
+    store: &SessionStore,
+    subagents: &SubagentManager,
+) -> Result<()> {
+    let found = store.list();
+    print_sessions(&found);
+    if found.is_empty() {
+        return Ok(());
+    }
+    print!("resume number [Enter to cancel] ");
+    let _ = io::stdout().flush();
+    let mut selection = String::new();
+    let selected = match io::stdin().read_line(&mut selection) {
+        Ok(_) => selection
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|index| (1..=found.len().min(15)).contains(index))
+            .and_then(|index| found.get(index - 1)),
+        Err(_) => None,
+    };
+    if let Some((_, name)) = selected {
+        do_resume(
+            messages,
+            config,
+            provider,
+            store,
+            subagents,
+            name.strip_suffix(".json").unwrap_or(name),
+        )?;
+    } else {
+        println!("{DIM}cancelled\x1b[0m");
+    }
+    Ok(())
 }
 
 fn do_resume(
