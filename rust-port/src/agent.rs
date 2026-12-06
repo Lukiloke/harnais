@@ -263,6 +263,7 @@ pub fn run_headless(
             response.tool_calls.clone(),
         ));
         for call in response.tool_calls {
+            let is_spawn = call.function.name == "spawn_subagent";
             let (command, mut output) = run_tool_call(&call, subagents, |command| {
                 if approved(config.permissions, command) {
                     run_bash(command).unwrap_or_else(|error| format!("(command error: {error})"))
@@ -293,8 +294,10 @@ pub fn run_headless(
                 }
             );
             messages.push(Message::tool(call.id, output));
+            if is_spawn {
+                subagents.wait_progress();
+            }
         }
-        subagents.wait_progress();
     }
     eprintln!(
         "harness: stopped after {} tool rounds without a final answer",
@@ -369,8 +372,10 @@ pub fn run_subagent_agent(
                 manager.run_command(&state, command)
             });
             let output = guard.check(&command, &output);
-            manager.note_progress();
             messages.push(Message::tool(call.id, output));
+            if call.function.name == "spawn_subagent" {
+                manager.wait_progress();
+            }
         }
     }
     set_agent_result(
@@ -433,29 +438,61 @@ mod tests {
 
     #[test]
     fn headless_waits_briefly_for_subagent_progress_before_next_provider_round() {
-        let server = MockServer::start(vec![
-            Reply {
-                status: 200,
-                content_type: "application/json",
-                body: json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"spawn","type":"function","function":{"name":"spawn_subagent","arguments":r#"{"name":"scout","task":"inspect"}"#}}]}}]}).to_string(),
-            },
-            Reply {
-                status: 200,
-                content_type: "application/json",
-                body: json!({"choices":[{"message":{"content":"done","tool_calls":[]}}]}).to_string(),
-            },
-            Reply {
-                status: 200,
-                content_type: "application/json",
-                body: json!({"choices":[{"message":{"content":"scout done","tool_calls":[]}}]}).to_string(),
-            },
-        ]);
+        // The worker uses the same provider, so it sends its own request while
+        // the parent is waiting. Routing by the subagent system prompt keeps
+        // the two conversations apart; the parent's second request then proves
+        // the wait ran after the worker answered, not merely after a timeout.
+        let worker_answered = Arc::new(AtomicBool::new(false));
+        let answered = worker_answered.clone();
+        let server = MockServer::start_dynamic(3, move |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            let is_worker = messages.iter().any(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("You are subagent"))
+            });
+            if is_worker {
+                answered.store(true, Ordering::SeqCst);
+                Reply {
+                    status: 200,
+                    content_type: "application/json",
+                    body: json!({"choices":[{"message":{"content":"scout done","tool_calls":[]}}]})
+                        .to_string(),
+                }
+            } else if messages
+                .iter()
+                .flat_map(|message| message["tool_calls"].as_array().into_iter().flatten())
+                .any(|call| call["function"]["name"] == "spawn_subagent")
+            {
+                assert!(
+                    answered.load(Ordering::SeqCst),
+                    "parent should wait for subagent progress before the next provider round"
+                );
+                Reply {
+                    status: 200,
+                    content_type: "application/json",
+                    body: json!({"choices":[{"message":{"content":"done","tool_calls":[]}}]})
+                        .to_string(),
+                }
+            } else {
+                Reply {
+                    status: 200,
+                    content_type: "application/json",
+                    body: json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"spawn","type":"function","function":{"name":"spawn_subagent","arguments":r#"{"name":"scout","task":"inspect"}"#}}]}}]}).to_string(),
+                }
+            }
+        });
         let (config, dir) = make_config(&server.base_url, json!({"headless_max_rounds": 2}));
         let provider = Provider::new(config.clone()).unwrap();
         let manager = SubagentManager::new(provider.clone(), config.clone(), true);
         let started = Instant::now();
         let _ = run_headless("inspect", None, &provider, &config, &manager).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(31));
+        // A 30 s wait is the fallback for a stuck worker; a healthy worker must
+        // release the parent well before that.
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "progress wait did not end when the subagent finished"
+        );
         let _ = server.finish();
         let _ = std::fs::remove_dir_all(dir);
     }
