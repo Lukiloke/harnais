@@ -186,9 +186,13 @@ impl Provider {
         let mut body = json!({
             "model": config.model,
             "messages": messages,
-            "tools": tools,
             "stream": stream,
         });
+        // The SDK omits the field entirely when a request carries no tools,
+        // which is how the post-budget summary request is made.
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+        }
         if let Some((field, value)) = config.thinking_body() {
             // The OpenAI Python SDK flattens extra_body into the top-level request JSON.
             body[&field] = value;

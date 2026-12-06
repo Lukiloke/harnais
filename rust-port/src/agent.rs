@@ -155,8 +155,37 @@ fn run_turn(
         messages.push(Message::assistant(Some(response.content), Vec::new()));
         return Some(());
     }
-    println!("\x1b[31mStopped: too many tool rounds.\x1b[0m");
+    if final_summary(messages, provider).is_empty() {
+        println!("\x1b[31mStopped: too many tool rounds.\x1b[0m");
+    }
     Some(())
+}
+
+/// Budget exhausted: one last request without tools asking the model to report
+/// what it did and found, so a long task ends with a useful summary instead of
+/// only the round-cap notice. The nudge stays out of the saved context; the
+/// summary itself becomes the closing assistant message.
+fn final_summary(messages: &mut Vec<Message>, provider: &Provider) -> String {
+    let mut request = messages.clone();
+    request.push(Message::system(
+        "Tool budget exhausted. Stop working now. Write a concise final summary of exactly what you did, what you found, and what remains undone.",
+    ));
+    match provider.complete(&request, &[], false, |_| {}) {
+        Ok(response) => {
+            let content = response.content.trim().to_owned();
+            if !content.is_empty() {
+                let mut answer = crate::render::LiveAnswer::new();
+                answer.content(&content, Instant::now());
+                answer.finish();
+                messages.push(Message::assistant(Some(content.clone()), Vec::new()));
+            }
+            content
+        }
+        Err(error) => {
+            println!("{DIM}· summary request failed: {error}\x1b[0m");
+            String::new()
+        }
+    }
 }
 
 /// One shell command under the interactive policy. A command that is not
@@ -494,6 +523,55 @@ mod tests {
             "progress wait did not end when the subagent finished"
         );
         let _ = server.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exhausted_tool_budget_requests_a_final_summary_without_tools() {
+        let tool_call = |id: &str| {
+            Reply {
+            status: 200,
+            content_type: "application/json",
+            body: json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":id,"type":"function","function":{"name":"bash","arguments":r#"{"command":"echo same"}"#}}]}}]}).to_string(),
+        }
+        };
+        // Three identical results exhaust the budget; a fourth, tool-less
+        // request must gather the closing summary.
+        let server = MockServer::start(vec![
+            tool_call("c1"),
+            tool_call("c2"),
+            tool_call("c3"),
+            Reply {
+                status: 200,
+                content_type: "application/json",
+                body: json!({"choices":[{"message":{"content":"Wrapped up"}}]}).to_string(),
+            },
+        ]);
+        let (config, dir) = make_config(&server.base_url, json!({"max_tool_rounds": 3}));
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider.clone(), config.clone(), false);
+        let _guard = interrupt_guard();
+        let mut messages = vec![Message::system("sys")];
+        chat(&mut messages, Some("work"), &provider, &config, &manager);
+        let requests = server.finish();
+        assert_eq!(requests.len(), 4);
+        assert!(
+            requests[3].get("tools").is_none(),
+            "the summary request must not offer tools"
+        );
+        assert!(
+            requests[3]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("Tool budget exhausted")
+        );
+        assert_eq!(
+            messages.last(),
+            Some(&Message::assistant(
+                Some("Wrapped up".to_owned()),
+                Vec::new()
+            ))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
