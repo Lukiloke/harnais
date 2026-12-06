@@ -37,8 +37,11 @@ cargo install --path rust-port
 
 ## Configure
 
-The agent reads `config.json` and, when present, `.env` from the directory you
-start it in. Create `config.json` (it is Git-ignored):
+`config.json` and, when present, `.env` are searched in the directory you start
+the binary in, then next to `harnais.exe`, then in `~/.config/harnais`. That is
+what makes a double-click on the executable work, once one of those places
+holds a config. A user-level file is only a base: a project file overrides the
+fields it declares. Create `config.json` (it is Git-ignored):
 
 ```json
 {

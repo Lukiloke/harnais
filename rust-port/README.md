@@ -29,9 +29,10 @@ echo 'HARNESS_API_KEY=sk-...' >> .env       # or put api_key in config.json
 ./rust-port/target/release/harnais          # interactive
 ```
 
-Run it from the directory that holds your `config.json`: the agent reads
-`config.json` and `.env` from the current directory, and sessions record the
-directory a conversation was started in.
+`config.json` and `.env` are searched in the current directory, then next to
+the executable, then in `~/.config/harnais`; a user-level file is only a base
+that a local file overrides field by field. Sessions record the directory a
+conversation was started in, so start it where you want to work.
 
 Headless:
 
