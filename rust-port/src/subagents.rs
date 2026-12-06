@@ -383,12 +383,12 @@ impl SubagentManager {
                 .map(|record| record.state.clone())
                 .collect::<Vec<_>>();
             drop(agents);
+            // A waiting worker is parked on an approval only the main thread
+            // can answer; waiting on it here would stall the caller for the
+            // full deadline without any progress being possible.
             let active = states.iter().any(|state| {
                 state.lock().is_ok_and(|state| {
-                    matches!(
-                        state.status,
-                        AgentStatus::Running | AgentStatus::Progress | AgentStatus::Waiting
-                    )
+                    matches!(state.status, AgentStatus::Running | AgentStatus::Progress)
                 })
             });
             if !active {
@@ -472,6 +472,33 @@ mod tests {
         assert_eq!(manager.default_mode(), PermissionMode::Excluded);
         manager.update_config(config.with_subagent_permissions(PermissionMode::Allow));
         assert_eq!(manager.default_mode(), PermissionMode::Allow);
+    }
+
+    #[test]
+    fn wait_progress_does_not_block_on_an_agent_that_needs_approval() {
+        let config = test_config();
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider, config, false);
+        let state = Arc::new(Mutex::new(AgentState {
+            id: "00000001".to_owned(),
+            name: "scout".to_owned(),
+            mode: PermissionMode::Allow,
+            status: AgentStatus::Waiting,
+            result: None,
+            pending_command: Some("mkdir gated".to_owned()),
+        }));
+        manager
+            .inner
+            .agents
+            .lock()
+            .unwrap()
+            .push(AgentRecord { state, join: None });
+        let started = std::time::Instant::now();
+        manager.wait_progress();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "a subagent that needs approval must not stall the caller"
+        );
     }
 
     #[test]

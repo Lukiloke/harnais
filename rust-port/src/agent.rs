@@ -134,12 +134,20 @@ fn run_turn(
                 if cancelled.load(Ordering::SeqCst) {
                     return None;
                 }
+                let is_spawn = call.function.name == "spawn_subagent";
                 let (command, mut output) = run_tool_call(&call, subagents, |command| {
                     run_interactive_command(command, config, cancelled)
                 });
                 show_tool(&command, &output);
                 output = guard.check(&command, &output);
                 messages.push(Message::tool(call.id, output));
+                if is_spawn {
+                    // A fresh worker has not reached its provider yet, so a
+                    // status poll right away reads "running" and only burns
+                    // the turn's tool rounds; the interactive loop waits for
+                    // progress like the headless and subagent loops already do.
+                    subagents.wait_progress();
+                }
             }
             continue;
         }
@@ -647,6 +655,102 @@ mod tests {
         assert!(manager.status_report().contains("scout: done ("));
         assert!(manager.status_report().contains("Scout finished"));
         let _ = std::fs::remove_dir_all(config_dir);
+    }
+
+    fn sse_content(text: &str) -> Reply {
+        Reply {
+            status: 200,
+            content_type: "text/event-stream",
+            body: format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{"content":text}}]})
+            ),
+        }
+    }
+
+    fn sse_tool(id: &str, name: &str, arguments: Value) -> Reply {
+        Reply {
+            status: 200,
+            content_type: "text/event-stream",
+            body: format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}}]})
+            ),
+        }
+    }
+
+    fn plain_content(text: &str) -> Reply {
+        Reply {
+            status: 200,
+            content_type: "application/json",
+            body: json!({"choices":[{"message":{"role":"assistant","content":text}}]}).to_string(),
+        }
+    }
+
+    #[test]
+    fn an_interactive_turn_waits_for_a_spawned_subagent_before_polling_it() {
+        // The worker finishes during the parent's post-spawn wait. Polling right
+        // away only ever reads its initial "running" state, so the parent used
+        // to burn every tool round and end without the subagent's result.
+        let server = MockServer::start_dynamic(4, |_, request| {
+            let messages = request["messages"].as_array().unwrap();
+            let is_worker = messages.iter().any(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("You are a subagent"))
+            });
+            if is_worker {
+                return plain_content("Scout finished");
+            }
+            let last_tool = messages
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "tool")
+                .and_then(|message| message["content"].as_str());
+            match last_tool {
+                None => sse_tool(
+                    "spawn-1",
+                    "spawn_subagent",
+                    json!({"name":"scout","task":"inspect"}),
+                ),
+                Some(content) if content.starts_with("Subagent 'scout' started") => {
+                    sse_tool("status-1", "subagent_status", json!({}))
+                }
+                Some(content) => {
+                    assert!(
+                        content.contains("scout: done"),
+                        "parent polled before the subagent finished: {content}"
+                    );
+                    sse_content("Parent collected it")
+                }
+            }
+        });
+        let (config, dir) = make_config(&server.base_url, json!({"max_tool_rounds": 6}));
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider.clone(), config.clone(), false);
+        let _guard = interrupt_guard();
+        let mut messages = vec![Message::system("sys")];
+        chat(
+            &mut messages,
+            Some("spawn a scout"),
+            &provider,
+            &config,
+            &manager,
+        );
+        let requests = server.finish();
+        assert_eq!(
+            requests.len(),
+            4,
+            "parent should spawn, wait for the worker, then collect its result"
+        );
+        assert_eq!(
+            messages.last(),
+            Some(&Message::assistant(
+                Some("Parent collected it".to_owned()),
+                Vec::new()
+            ))
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
