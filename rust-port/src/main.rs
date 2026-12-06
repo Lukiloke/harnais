@@ -52,7 +52,7 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let directory = env::current_dir().context("could not determine current directory")?;
-    let config = Config::load_from(&directory)?;
+    let config = Config::discover(&directory)?;
     let headless = args.iter().any(|arg| arg == "--headless");
     if headless {
         args.retain(|arg| arg != "--headless");

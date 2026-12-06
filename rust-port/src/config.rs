@@ -1,6 +1,9 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde_json::{Map, Value};
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{atomic, tools::PermissionMode};
 
@@ -39,20 +42,44 @@ pub struct Config {
 }
 
 impl Config {
-    /// Loads `.env` and `config.json` from `directory` (the current directory in normal use).
+    /// Loads `config.json` and `.env` from exactly `directory`.
+    ///
+    /// Tests go through it so a real `~/.config/harnais` on the machine cannot
+    /// leak into them; the binary itself always uses [`Config::discover`].
+    #[cfg(test)]
     pub fn load_from(directory: &Path) -> Result<Self> {
-        let file_env = load_env(&directory.join(".env"));
-        let path = directory.join("config.json");
-        // Same wording as Python's `sys.exit(f"config.json is missing or invalid: {e}")`.
-        let text = fs::read_to_string(&path)
-            .with_context(|| "config.json is missing or invalid".to_owned())?;
-        let value: Value = serde_json::from_str(&text)
-            .with_context(|| "config.json is missing or invalid".to_owned())?;
-        let values = value
-            .as_object()
-            .cloned()
-            .context("config.json must contain a JSON object")?;
+        let values = read_values(&directory.join("config.json"))?;
+        Self::build(values, load_env(&directory.join(".env")))
+    }
 
+    /// Loads the first `config.json` found in `directory`, next to the running
+    /// executable, or in `~/.config/harnais`, like the reference.
+    ///
+    /// The executable's directory matters on Windows, where double-clicking the
+    /// binary makes that directory the working directory. A user-level file is
+    /// only a base: a project file overrides the fields it declares.
+    pub fn discover(directory: &Path) -> Result<Self> {
+        let candidates = config_candidates(directory);
+        let Some(path) = first_existing(&candidates, "config.json") else {
+            return Err(missing_config_error(&candidates));
+        };
+        let global = candidates
+            .last()
+            .map(|dir| dir.join("config.json"))
+            .filter(|global| global != &path && global.is_file());
+        let base = global
+            .as_deref()
+            .and_then(|global| read_values(global).ok())
+            .unwrap_or_default();
+        let values = merge_config(base, read_values(&path)?);
+        let env_dir = path.parent().unwrap_or(directory);
+        Self::build(values, load_env(&env_dir.join(".env")))
+    }
+
+    fn build(
+        values: Map<String, Value>,
+        file_env: std::collections::HashMap<String, String>,
+    ) -> Result<Self> {
         let required = |key: &str| -> Result<String> {
             values
                 .get(key)
@@ -148,6 +175,62 @@ impl Config {
     }
 }
 
+/// Reads one `config.json`, keeping the reference's wording on failure.
+fn read_values(path: &Path) -> Result<Map<String, Value>> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("config.json is missing or invalid: {}", path.display()))?;
+    let value: Value = serde_json::from_str(&text)
+        .with_context(|| format!("config.json is missing or invalid: {}", path.display()))?;
+    value
+        .as_object()
+        .cloned()
+        .context("config.json must contain a JSON object")
+}
+
+/// Directories searched for `config.json` and `.env`, in order.
+fn config_candidates(directory: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![directory.to_path_buf()];
+    if let Some(exe_dir) = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        if !candidates.contains(&exe_dir) {
+            candidates.push(exe_dir);
+        }
+    }
+    if let Some(global) =
+        crate::sessions::home_dir().map(|home| home.join(".config").join("harnais"))
+    {
+        if !candidates.contains(&global) {
+            candidates.push(global);
+        }
+    }
+    candidates
+}
+
+fn first_existing(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
+    directories
+        .iter()
+        .map(|directory| directory.join(name))
+        .find(|path| path.is_file())
+}
+
+/// Field-by-field overlay: the project file wins without dropping the rest of
+/// the user-level settings.
+fn merge_config(mut base: Map<String, Value>, local: Map<String, Value>) -> Map<String, Value> {
+    base.extend(local);
+    base
+}
+
+fn missing_config_error(candidates: &[PathBuf]) -> anyhow::Error {
+    let looked = candidates
+        .iter()
+        .map(|directory| directory.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    anyhow!("config.json not found (looked in: {looked})")
+}
+
 fn positive_usize(values: &Map<String, Value>, key: &str, default: usize) -> usize {
     let Some(number) = values.get(key).and_then(Value::as_number) else {
         return default;
@@ -207,6 +290,51 @@ mod tests {
 
     fn temp_dir() -> std::path::PathBuf {
         crate::test_support::temp_dir("config")
+    }
+
+    #[test]
+    fn the_working_directory_is_searched_before_the_user_config() {
+        let dir = temp_dir();
+        let candidates = config_candidates(&dir);
+        assert_eq!(candidates[0], dir);
+        // Anything after the working directory exists only as a fallback: the
+        // executable's own directory, then the user-level configuration.
+        assert!(candidates
+            .last()
+            .is_some_and(|last| last.ends_with("harnais")));
+        assert!(candidates.len() >= 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_project_config_overrides_the_user_level_fields_it_declares() {
+        let global = serde_json::json!({
+            "base_url": "http://user/v1",
+            "model": "user-model",
+            "permissions": "override",
+            "custom": 7
+        });
+        let local = serde_json::json!({"model": "project-model"});
+        let merged = merge_config(
+            global.as_object().cloned().unwrap(),
+            local.as_object().cloned().unwrap(),
+        );
+        assert_eq!(merged["model"], "project-model");
+        assert_eq!(merged["base_url"], "http://user/v1");
+        assert_eq!(merged["permissions"], "override");
+        assert_eq!(merged["custom"], 7);
+    }
+
+    #[test]
+    fn a_missing_config_lists_every_directory_that_was_searched() {
+        let dir = temp_dir();
+        let error = missing_config_error(&config_candidates(&dir)).to_string();
+        assert!(
+            error.starts_with("config.json not found (looked in: "),
+            "{error}"
+        );
+        assert!(error.contains(&dir.display().to_string()), "{error}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
