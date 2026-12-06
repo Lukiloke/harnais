@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 /// Repetition detection, a pre-cap wrap-up nudge, and a final tool-round circuit breaker.
 pub struct Guard {
@@ -7,7 +7,7 @@ pub struct Guard {
     max_rounds: usize,
     nudge_before: usize,
     seen: HashMap<(String, String), usize>,
-    recent_novel: VecDeque<bool>,
+    extended: bool,
     nudged: bool,
 }
 
@@ -23,22 +23,23 @@ impl Guard {
             max_rounds: max_rounds.max(1),
             nudge_before,
             seen: HashMap::new(),
-            recent_novel: VecDeque::with_capacity(5),
+            extended: false,
             nudged: false,
         }
     }
 
     /// Advances the loop round and reports whether another provider request is allowed.
     pub fn next_round(&mut self) -> bool {
-        self.round += 1;
+        self.round = self.round.saturating_add(1);
         if self.round <= self.max_rounds {
             return true;
         }
-        if self.round <= self.base_rounds.saturating_mul(3) && self.progressing() {
+        if self.round <= self.base_rounds.saturating_mul(3) && self.extended && self.progressing() {
             self.max_rounds = self
                 .max_rounds
                 .saturating_add(self.base_rounds)
                 .min(self.base_rounds.saturating_mul(3));
+            self.extended = false;
             self.nudged = false;
             return true;
         }
@@ -58,9 +59,7 @@ impl Guard {
     }
 
     fn progressing(&self) -> bool {
-        !self.recent_novel.is_empty()
-            && self.recent_novel.iter().filter(|novel| **novel).count() * 2
-                >= self.recent_novel.len()
+        !self.seen.is_empty() && self.seen.values().any(|count| *count == 1)
     }
 
     /// Adds a repeated-command warning to an unchanged tool result and
@@ -72,10 +71,7 @@ impl Guard {
             .and_modify(|count| *count += 1)
             .or_insert(1);
         let is_novel = *count == 1;
-        if self.recent_novel.len() == 5 {
-            self.recent_novel.pop_front();
-        }
-        self.recent_novel.push_back(is_novel);
+        self.extended |= is_novel;
         if is_novel {
             return output.to_owned();
         }
@@ -155,6 +151,14 @@ mod tests {
         }
         assert!(guard.next_round());
         assert_eq!(guard.max_rounds, 8);
+        for _ in guard.round..8 {
+            assert!(guard.next_round());
+            guard.check("cmd", "same");
+        }
+        assert!(
+            !guard.next_round(),
+            "repeated-only tail earned another budget"
+        );
     }
 
     #[test]
