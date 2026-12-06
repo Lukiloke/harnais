@@ -289,10 +289,10 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
             Command::Sessions => {
                 let found = store.list();
                 if found.is_empty() {
-                    println!("{DIM}no saved sessions\x1b[0m");
+                    println!("{DIM}no saved sessions\\x1b[0m");
                 }
                 for (_, name) in found.into_iter().take(15) {
-                    println!("{DIM}{name}\x1b[0m");
+                    println!("{DIM}{name}\\x1b[0m");
                 }
             }
             Command::Export(path) => {
@@ -426,7 +426,13 @@ fn do_resume(
             }
         }
     } else {
-        store.dir().join(named(name))
+        match store.find(name) {
+            Some(path) => path,
+            None => {
+                println!("{DIM}no session matching '{name}'\\x1b[0m");
+                return Ok(());
+            }
+        }
     };
     let interesting = messages
         .iter()

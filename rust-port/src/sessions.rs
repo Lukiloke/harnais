@@ -171,6 +171,22 @@ impl SessionStore {
         Ok(clean)
     }
 
+    /// Resolves an exact saved session name or a unique substring of its filename.
+    pub fn find(&self, name: &str) -> Option<PathBuf> {
+        let stem = named(name).strip_suffix(".json")?.to_owned();
+        let exact = self.dir.join(format!("{stem}.json"));
+        if exact.is_file() {
+            return Some(exact);
+        }
+        let mut matches = self
+            .list()
+            .into_iter()
+            .map(|(_, filename)| filename)
+            .filter(|filename| filename.contains(&stem));
+        let path = self.dir.join(matches.next()?);
+        matches.next().is_none().then_some(path)
+    }
+
     /// Saved sessions newest-first: `(modified, filename)`. Tolerates a missing directory.
     pub fn list(&self) -> Vec<(SystemTime, String)> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
@@ -707,6 +723,31 @@ mod tests {
     #[test]
     fn missing_directory_lists_nothing() {
         let path = temp_dir("sessions").join("absent");
-        assert!(SessionStore::new(path).list().is_empty());
+        let store = SessionStore::new(&path);
+        assert!(store.list().is_empty());
+        assert!(store.find("anything").is_none());
+    }
+
+    #[test]
+    fn resolves_unique_partial_names_but_rejects_ambiguous_names() {
+        let (store, dir) = store();
+        store
+            .save(
+                &[],
+                "20261205-fix-provider.json",
+                &SessionSettings::default(),
+            )
+            .unwrap();
+        store
+            .save(&[], "20261205-fix-ui.json", &SessionSettings::default())
+            .unwrap();
+
+        assert_eq!(
+            store.find("fix-provider"),
+            Some(dir.join("20261205-fix-provider.json"))
+        );
+        assert!(store.find("fix").is_none());
+        assert!(store.find("missing").is_none());
+        let _ = fs::remove_dir_all(dir);
     }
 }
