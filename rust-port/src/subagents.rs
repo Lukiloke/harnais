@@ -9,11 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustyline::error::ReadlineError;
+
 use crate::{
     config::Config,
     provider::Provider,
     render::DIM,
     tools::{approved, run_bash, PermissionMode},
+    ui::Session,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -253,7 +256,16 @@ impl SubagentManager {
     }
 
     /// Asks the user to approve each pending subagent command on the main terminal.
-    pub fn pump_permissions(&self) {
+    pub fn pump_permissions(&self, session: &mut Session) {
+        self.pump_permissions_with(|prompt| session.readline(prompt));
+    }
+
+    /// `read_answer` is the readline call; separating it keeps the interruption
+    /// branch testable without a terminal.
+    fn pump_permissions_with(
+        &self,
+        mut read_answer: impl FnMut(&str) -> Result<String, ReadlineError>,
+    ) {
         loop {
             let request = {
                 let Ok(receiver) = self.inner.approval_rx.lock() else {
@@ -268,15 +280,18 @@ impl SubagentManager {
                 "\n\x1b[31m[run? subagent]\x1b[0m\n{DIM}{} (subagent) wants to run:\x1b[0m\n\x1b[35m$ {}\x1b[0m",
                 request.name, request.command
             );
-            print!("{DIM}allow? [y/N] \x1b[0m");
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-            let mut answer = String::new();
-            let allowed = match std::io::stdin().read_line(&mut answer) {
-                Ok(read) if read > 0 => {
+            let answer = read_answer(&format!("{DIM}allow? [y/N] \x1b[0m"));
+            let allowed = match answer {
+                Ok(answer) => {
                     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
                 }
-                // EOF or read error: Python's EOFError path prints a newline and denies.
-                _ => {
+                // Ctrl+C, EOF or a read error denies: an interruption is never
+                // consent, and the worker must not stay parked on the panel.
+                Err(ReadlineError::Interrupted | ReadlineError::Eof) => {
+                    println!();
+                    false
+                }
+                Err(_) => {
                     println!();
                     false
                 }
@@ -499,6 +514,54 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(2),
             "a subagent that needs approval must not stall the caller"
         );
+    }
+
+    #[test]
+    fn an_interrupted_approval_denies_the_parked_worker() {
+        // Ctrl+C and EOF must both resolve the panel as an explicit "no":
+        // without them the worker waits on the approval channel forever.
+        for interrupted in [true, false] {
+            let config = test_config();
+            let provider = Provider::new(config.clone()).unwrap();
+            let manager = SubagentManager::new(provider, config, false);
+            let state = Arc::new(Mutex::new(AgentState {
+                id: "00000001".to_owned(),
+                name: "scout".to_owned(),
+                mode: PermissionMode::Allow,
+                status: AgentStatus::Running,
+                result: None,
+                pending_command: None,
+            }));
+            manager.inner.agents.lock().unwrap().push(AgentRecord {
+                state: state.clone(),
+                join: None,
+            });
+            let worker = {
+                let manager = manager.clone();
+                let state = state.clone();
+                std::thread::spawn(move || manager.run_command(&state, "mkdir gated"))
+            };
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut asked = 0;
+            while !worker.is_finished() && std::time::Instant::now() < deadline {
+                manager.pump_permissions_with(|_| {
+                    asked += 1;
+                    if interrupted {
+                        Err(ReadlineError::Interrupted)
+                    } else {
+                        Err(ReadlineError::Eof)
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let denial = worker.join().unwrap();
+            assert_eq!(asked, 1, "the panel must ask exactly once");
+            assert!(denial.contains("denied by user"), "got {denial}");
+            let state = state.lock().unwrap();
+            assert_eq!(state.status, AgentStatus::Running);
+            assert!(state.pending_command.is_none());
+        }
     }
 
     #[test]

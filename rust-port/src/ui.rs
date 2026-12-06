@@ -298,7 +298,10 @@ fn readline_config() -> ReadlineConfig {
         .build()
 }
 
-pub fn editor() -> rustyline::Result<Editor<CommandCompleter, rustyline::history::DefaultHistory>> {
+/// The interactive line editor shared by the REPL and the approval panels.
+pub type Session = Editor<CommandCompleter, rustyline::history::DefaultHistory>;
+
+pub fn editor() -> rustyline::Result<Session> {
     let mut editor = Editor::with_config(readline_config())?;
     editor.set_helper(Some(CommandCompleter));
     editor.bind_sequence(
@@ -309,9 +312,7 @@ pub fn editor() -> rustyline::Result<Editor<CommandCompleter, rustyline::history
 }
 
 /// Reads one prompt-toolkit style input line; rustyline provides history and command completion.
-pub fn read_prompt(
-    editor: &mut Editor<CommandCompleter, rustyline::history::DefaultHistory>,
-) -> Result<String, ReadlineError> {
+pub fn read_prompt(editor: &mut Session) -> Result<String, ReadlineError> {
     crate::statusbar::sync();
     let line = editor.readline(PROMPT);
     crate::statusbar::repaint();
