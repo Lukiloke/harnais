@@ -213,7 +213,13 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     &config,
                     &subagents,
                 );
-                autosave(&store, &messages, &config, &directory, &mut save_warned);
+                autosave(
+                    &store,
+                    &messages,
+                    &config,
+                    &current_cwd(&directory),
+                    &mut save_warned,
+                );
                 println!();
                 println!();
             }
@@ -236,7 +242,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     );
                     continue;
                 };
-                match config.save_permissions(mode, &directory) {
+                match config.save_permissions(mode, &current_cwd(&directory)) {
                     Ok(()) => println!("{DIM}permissions: {mode} (saved)\x1b[0m"),
                     Err(error) => println!(
                         "\x1b[31mcannot save permissions: {error}\x1b[0m\n{DIM}permissions: {mode} (this session only)\x1b[0m"
@@ -271,7 +277,11 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 } else {
                     named(name)
                 };
-                match store.save(&messages, &name, &session_settings(&config, &directory)) {
+                match store.save(
+                    &messages,
+                    &name,
+                    &session_settings(&config, &current_cwd(&directory)),
+                ) {
                     Ok(_) => println!("{DIM}saved: {name}\x1b[0m"),
                     Err(error) => println!("\x1b[31mcannot save: {error:#}\x1b[0m"),
                 }
@@ -323,7 +333,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 if path.is_empty() {
                     println!("{DIM}{EXPORT_USAGE}\x1b[0m");
                 } else {
-                    do_export(&messages, &config, &directory, path);
+                    do_export(&messages, &config, &current_cwd(&directory), path);
                 }
             }
             Command::Import(path) => {
@@ -344,7 +354,13 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 {
                     println!("{DIM}{prompt}\x1b[0m");
                 }
-                autosave(&store, &messages, &config, &directory, &mut save_warned);
+                autosave(
+                    &store,
+                    &messages,
+                    &config,
+                    &current_cwd(&directory),
+                    &mut save_warned,
+                );
                 let busy = subagents.busy_names();
                 if !busy.is_empty() {
                     println!(
@@ -367,6 +383,11 @@ impl Drop for StatusBarGuard {
     fn drop(&mut self) {
         statusbar::disable();
     }
+}
+
+/// The process working directory, which a resumed session may have changed.
+fn current_cwd(fallback: &Path) -> PathBuf {
+    env::current_dir().unwrap_or_else(|_| fallback.to_path_buf())
 }
 
 fn session_settings(config: &Config, cwd: &Path) -> SessionSettings {
@@ -621,11 +642,18 @@ mod tests {
         );
         let result = apply_session_settings(&mut config, &provider, &saved);
         let actual = std::env::current_dir().unwrap();
+        // Saves and autosaves must record the directory the session moved to,
+        // not the one the REPL started in.
+        let stored = session_settings(&config, &current_cwd(&root));
         std::env::set_current_dir(previous).unwrap();
         let _ = std::fs::remove_dir_all(&root);
 
         result.unwrap();
         assert_eq!(actual, target);
+        assert_eq!(
+            stored.cwd.as_deref(),
+            Some(actual.to_string_lossy().as_ref())
+        );
     }
 
     #[test]
