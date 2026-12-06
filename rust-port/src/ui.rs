@@ -354,6 +354,20 @@ mod tests {
         assert_eq!(session_command[0].replacement, "/session");
         let (_, session_subcommands) = completer.complete("/session res", 12, &context).unwrap();
         assert_eq!(session_subcommands[0].replacement, "resume");
+        let (start, all_subcommands) = completer.complete("/session ", 9, &context).unwrap();
+        assert_eq!(start, 9);
+        assert_eq!(
+            all_subcommands
+                .iter()
+                .map(|pair| pair.replacement.as_str())
+                .collect::<Vec<_>>(),
+            vec!["resume", "export", "import"]
+        );
+        // A cursor in the middle of a command line completes only the prefix
+        // it sits in and leaves the text after it in place.
+        let (start, commands) = completer.complete("/thi and more", 4, &context).unwrap();
+        assert_eq!(start, 0);
+        assert_eq!(commands[0].replacement, "/think");
         let (_, levels) = completer.complete("/think me", 9, &context).unwrap();
         assert_eq!(levels[0].replacement, "medium");
         let (_, modes) = completer
