@@ -1,96 +1,162 @@
 # BETA - hArnaïs
 
-The Rust implementation of this agent lives in [`rust-port/`](rust-port/README.md) — build it with `cargo build --release --manifest-path rust-port/Cargo.toml`. Everything below describes the Python reference.
-
-A minimal terminal AI coding agent ; ~3,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
-
-
-## Features
-
-- Interactive TUI 
-- Bash command usage
-- Permission system
-- Subagents
-- Thinking
-- Headless mode with custom context
-
+A minimal terminal AI coding agent in Rust: one binary, no runtime, no framework.
+You talk to an OpenAI-compatible model; it runs a tool loop against your shell,
+spawns background subagents, and asks before doing anything your permission mode
+does not allow.
 
 ![hArnaïs TUI](assets/HelloGithub.png)
 
-## Setup
+## Features
 
-```bash
-python -m venv venv && ./venv/bin/pip install -r requirements.txt
-cp config.example.json config.json    # base_url, model, permissions
-echo 'HARNESS_API_KEY=sk-...' >> .env  # or export it
+- Interactive TUI with streamed Markdown, tool panels and an anchored status bar
+- Shell tool (`bash`) with three permission modes
+- Background subagents with their own permission policy
+- Progress-aware tool budget: repetition detection, wrap-up nudge, closing summary
+- Sessions that autosave, resume, export and import — working directory included
+- Headless mode for one-shot tasks, with an optional context file
+- Tab completion for commands, their arguments and file paths
 
-./venv/bin/python main.py                            # interactive
-./venv/bin/python main.py --headless "fix the failing tests"
-./venv/bin/python main.py --headless "refactor X" --context notes.md --permissions allow
+## Install
+
+Requires a Rust toolchain (`cargo` and `rustc`, stable). Nothing else: no
+interpreter and no runtime dependency at execution time.
+
+```sh
+git clone https://github.com/Lukiloke/harnais
+cd harnais
+cargo build --release --manifest-path rust-port/Cargo.toml
 ```
 
-Requires Python 3.10+.
+The binary is `rust-port/target/release/harnais` (`harnais.exe` on Windows). Copy
+it anywhere on your `PATH`, or install it with Cargo:
 
-## Install (no Python needed)
-
-Grab the single-file binary from [Releases](../../releases) — no Python install required:
-
-```bash
-chmod +x harnais-linux-x86_64
-./harnais-linux-x86_64          # first run asks for provider, model and API key
+```sh
+cargo install --path rust-port
 ```
 
-First launch runs a setup wizard and saves your config to `~/.config/harnais/`
-(`config.json` + `.env`, chmod 600) — works for all projects. Any project can
-override with a local `config.json`.
+## Configure
 
-Binaries are built for Linux x86_64, macOS arm64 and Windows x86_64. On macOS the
-binary is unsigned — right-click → Open, or `xattr -d com.apple.quarantine harnais`.
+The agent reads `config.json` and, when present, `.env` from the directory you
+start it in. Create `config.json` (it is Git-ignored):
 
-
-## Layout
-
-```
-main.py                 launcher shim
-harness/
-  main.py      interactive REPL loop, slash commands
-  headless.py  one-shot autonomous runs
-  provider.py  OpenAI-compatible client, streaming, tool schema, system prompt
-  tools.py     bash execution, permission modes
-  guard.py     loop guard: repetition detection + wrap-up nudge + hard cap
-  subagents.py threaded background agents with delegated permissions
-  ui.py        prompt_toolkit session, completers, live subagent toolbar
-  render.py    rich output
-  config.py    config.json + .env loading
-tests/         unit tests: tool-call reassembly, history, queue, sessions, statusbar
+```json
+{
+  "base_url": "https://api.openai.com/v1",
+  "model": "your-model",
+  "api_key": "",
+  "thinking_arg": "reasoning_effort",
+  "thinking_level": "off",
+  "max_tool_rounds": 30,
+  "headless_max_rounds": 40,
+  "permissions": "allow",
+  "subagent_permissions": "excluded"
+}
 ```
 
-## Tests
+The API key can live in `.env` instead:
 
-```bash
-./venv/bin/pip install -r requirements-dev.txt   # test-only deps (pyte)
-for t in tests/test_*.py; do ./venv/bin/python "$t"; done
+```sh
+printf 'HARNESS_API_KEY=sk-...\n' > .env
 ```
+
+`HARNESS_API_KEY` wins over `api_key` in the file. `base_url` is the API base
+(for example ending in `/v1`, not `/chat/completions`). Every field except
+`base_url` and `model` is optional and falls back to the values above.
+
+## Run
+
+```sh
+harnais                                                     # interactive
+harnais --headless "fix the failing tests"                  # one-shot task
+harnais --headless "refactor X" --context notes.md --permissions allow
+harnais --help
+```
+
+Headless runs cannot ask for approval: a command the chosen permission mode does
+not allow is denied, and the denial is returned to the model. Usage errors exit
+with status 2, provider failures with status 1.
 
 ## Permissions
 
-Switch at runtime with `/permissions`; persisted to `config.json`.
+Switch at runtime with `/permissions <mode>`; the choice is persisted to
+`config.json`.
 
-| Mode        | Behaviour |
+| Mode | Behaviour |
 |-------------|-----------|
-| `allow`     | read-only commands run free; everything else asks y/n (default) |
-| `excluded`  | deny-list (`rm`, `git push`, `sudo`, `curl`, …) always asks; the rest runs free |
-| `override`  | everything runs, no prompts |
+| `allow` | read-only commands run free; everything else asks y/n (default) |
+| `excluded` | deny-list (`rm`, `git push`, `sudo`, `curl`, …) always asks; the rest runs free |
+| `override` | everything runs, no prompts |
 
-Subagents get their own mode (`subagent_permissions`, default `excluded`); their pending approvals surface as prompts on the main window.
+These are command-prefix heuristics, convenient prompts rather than a security
+boundary. Subagents get their own mode (`subagent_permissions`, default
+`excluded`); their pending approvals appear on the main terminal.
 
 ## Slash commands
 
-`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/session [resume [name]|export <file>|import <file>]` · `/help` · `/exit`
+`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions` · `/session resume [name]|export <file>|import <file>` · `/help` · `/exit`
 
-Sessions autosave after every turn (settings and working directory travel with the file; a resume restores the cwd); `Tab` completes commands, their arguments and file paths.
+`Tab` completes commands, their arguments and paths; `↑`/`↓` walk the history;
+`Ctrl+C` clears the line at the prompt, or interrupts the running command during
+a turn (the turn is rolled back and the session keeps going).
+
+## Sessions
+
+Conversations are versioned JSON files under `~/.harnais/sessions/`, autosaved
+after every turn, with settings and the working directory travelling with them.
+Writes are atomic, and a session cut in the middle of a tool call is repaired on
+load before it is sent back to the model.
 
 ## Tool budget
 
-The round cap (`max_tool_rounds`, default 30) is progress-aware: an agent still finding new ground gets its budget extended — up to 3× the base — instead of being killed mid-task (deep work like reverse engineering needs many rounds). A stuck agent repeating itself gets no extension; when a budget truly runs out, the model writes a final summary of what it did and found.
+`max_tool_rounds` (default 30) is a starting budget. While at least half of the
+last five tool results are new, it is extended, up to 3× the base; a run that
+repeats the same command and output gets no extension. When a budget truly runs
+out, the model is asked for a final summary of what it did and found.
 
+## Build and test
+
+```sh
+cd rust-port
+cargo fmt -- --check
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+The tests use local mock HTTP servers, so they need no API key.
+
+## Layout
+
+```text
+rust-port/
+  Cargo.toml
+  README.md            user guide for this binary
+  AUDIT.md             review passes: fixes, tests, verified limits
+  PORTING_REPORT.md    reference scope and deliberate gaps
+  src/
+    main.rs            CLI, interactive loop, session commands
+    config.rs          config.json and .env loading
+    provider.rs        OpenAI-compatible HTTP/SSE client and tool schemas
+    agent.rs           interactive, headless and subagent tool loops
+    tools.rs           shell execution and permission modes
+    guard.rs           repetition detection and round limits
+    subagents.rs       worker threads, status and approval handoff
+    sessions.rs        atomic session files, sanitising, export/import
+    render.rs          ANSI Markdown, live answer, tool panels
+    statusbar.rs       reserved scroll region and bottom bar
+    ui.rs              rustyline input, history and completion
+```
+
+## Limits
+
+- Windows and Unix both compile; only Windows/MSVC has been built and run here,
+  so the Unix process-group and file-permission paths are unverified.
+- The status bar needs VT processing (enabled at startup on Windows) and is
+  best-effort on Windows consoles.
+- A window resize is reconciled at the next prompt or repaint, because the input
+  library has no resize event.
+
+More detail: [`rust-port/README.md`](rust-port/README.md),
+[`rust-port/AUDIT.md`](rust-port/AUDIT.md),
+[`rust-port/PORTING_REPORT.md`](rust-port/PORTING_REPORT.md).
