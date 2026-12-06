@@ -60,18 +60,7 @@ impl Config {
     /// only a base: a project file overrides the fields it declares.
     pub fn discover(directory: &Path) -> Result<Self> {
         let candidates = config_candidates(directory);
-        let Some(path) = first_existing(&candidates, "config.json") else {
-            return Err(missing_config_error(&candidates));
-        };
-        let global = candidates
-            .last()
-            .map(|dir| dir.join("config.json"))
-            .filter(|global| global != &path && global.is_file());
-        let base = global
-            .as_deref()
-            .and_then(|global| read_values(global).ok())
-            .unwrap_or_default();
-        let values = merge_config(base, read_values(&path)?);
+        let (path, values) = discover_values(&candidates)?;
         let env_dir = path.parent().unwrap_or(directory);
         Self::build(values, load_env(&env_dir.join(".env")))
     }
@@ -173,6 +162,28 @@ impl Config {
             .as_ref()
             .map(|level| (self.thinking_arg.clone(), Value::String(level.clone())))
     }
+}
+
+/// Finds the config to use and lays the user-level file underneath it.
+///
+/// A missing user-level file is normal, but one that exists and does not parse
+/// is an error: the reference refuses to start on a broken config, and
+/// silently dropping half the settings hides the mistake until a field is
+/// missing at request time.
+fn discover_values(candidates: &[PathBuf]) -> Result<(PathBuf, Map<String, Value>)> {
+    let Some(path) = first_existing(candidates, "config.json") else {
+        return Err(missing_config_error(candidates));
+    };
+    let global = candidates
+        .last()
+        .map(|directory| directory.join("config.json"))
+        .filter(|global| global != &path && global.is_file());
+    let base = match global.as_deref() {
+        Some(global) => read_values(global)?,
+        None => Map::new(),
+    };
+    let values = merge_config(base, read_values(&path)?);
+    Ok((path, values))
 }
 
 /// Reads one `config.json`, keeping the reference's wording on failure.
@@ -335,6 +346,23 @@ mod tests {
         );
         assert!(error.contains(&dir.display().to_string()), "{error}");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_broken_user_level_config_is_reported_instead_of_ignored() {
+        let root = temp_dir();
+        let project = root.join("project");
+        let global = root.join("home").join(".config").join("harnais");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&global).unwrap();
+        fs::write(project.join("config.json"), r#"{"model":"local"}"#).unwrap();
+        fs::write(global.join("config.json"), "{ not json").unwrap();
+        let error = discover_values(&[project, global]).unwrap_err().to_string();
+        assert!(
+            error.contains("config.json is missing or invalid"),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
