@@ -93,14 +93,8 @@ pub fn enable(model: &str, thinking: &str, permissions: &str) -> bool {
     {
         return false;
     }
-    let (cols, rows) = term_size();
-    if rows < reserved_rows() + 2 {
-        return false;
-    }
     let mut current = state();
-    write_raw(&region_sequence(rows));
     current.active = true;
-    current.size = Some((cols, rows));
     current.model = model.to_owned();
     current.cwd = env::current_dir()
         .map(|path| path.display().to_string())
@@ -108,7 +102,9 @@ pub fn enable(model: &str, thinking: &str, permissions: &str) -> bool {
     current.home = crate::sessions::home_dir().map(|path| path.display().to_string());
     current.thinking = thinking.to_owned();
     current.permissions = permissions.to_owned();
-    write_raw(&bar_sequence_at(cols, rows, &text_for(&current)));
+    // A terminal too short for a gap and a bar stays enabled: `redraw` releases
+    // the region now and draws the bar as soon as the window is tall enough.
+    redraw(&mut current);
     true
 }
 
@@ -117,9 +113,7 @@ pub fn set_thinking(level: &str) {
     let mut current = state();
     current.thinking = level.to_owned();
     if current.active {
-        if let Some((cols, rows)) = refresh_region(&mut current) {
-            draw(&current, cols, rows);
-        }
+        redraw(&mut current);
     }
 }
 
@@ -128,9 +122,7 @@ pub fn set_permissions(mode: &str) {
     let mut current = state();
     current.permissions = mode.to_owned();
     if current.active {
-        if let Some((cols, rows)) = refresh_region(&mut current) {
-            draw(&current, cols, rows);
-        }
+        redraw(&mut current);
     }
 }
 
@@ -142,8 +134,12 @@ pub fn repaint() {
     if !current.active {
         return;
     }
-    if let Some((cols, rows)) = refresh_region(&mut current) {
-        draw(&current, cols, rows);
+    redraw(&mut current);
+}
+
+fn redraw(current: &mut State) {
+    if let Some((cols, rows)) = refresh_region(current) {
+        draw(current, cols, rows);
     }
 }
 
@@ -155,11 +151,21 @@ pub fn sync() {
 /// Re-reserves the region when the size changed; returns the usable size.
 fn refresh_region(current: &mut State) -> Option<(usize, usize)> {
     let size = term_size();
+    apply_size(current, size)
+}
+
+/// Applies one observed terminal size to the reserved region.
+///
+/// A window too short for the gap and the bar keeps the bar *enabled*: only the
+/// reservation is released. An earlier version turned the bar off there, so
+/// shrinking the window once hid it until the program restarted.
+fn apply_size(current: &mut State, size: (usize, usize)) -> Option<(usize, usize)> {
     match region_change(current.size, size) {
         RegionChange::Unchanged => Some(size),
         RegionChange::TooSmall => {
-            current.active = false;
-            write_raw(&release_sequence(size.1));
+            if current.size.take().is_some() {
+                write_raw(&release_sequence(size.1));
+            }
             None
         }
         RegionChange::Resize { stale_row } => {
@@ -330,6 +336,23 @@ mod tests {
             region_change(Some((100, 24)), (100, 24)),
             RegionChange::Unchanged
         );
+    }
+
+    #[test]
+    fn a_window_shrunk_below_the_bar_keeps_it_enabled_for_later_growth() {
+        let mut current = State {
+            active: true,
+            size: Some((100, 28)),
+            ..State::default()
+        };
+        assert_eq!(apply_size(&mut current, (100, 4)), None);
+        assert!(
+            current.active,
+            "the bar must come back when the window grows"
+        );
+        assert_eq!(current.size, None);
+        assert_eq!(apply_size(&mut current, (100, 30)), Some((100, 30)));
+        assert_eq!(current.size, Some((100, 30)));
     }
 
     #[test]
