@@ -202,7 +202,7 @@ fn text_for(current: &State) -> String {
         &current.thinking
     };
     let cwd = match &current.home {
-        Some(home) if current.cwd.starts_with(home.as_str()) => {
+        Some(home) if is_under_home(&current.cwd, home) => {
             format!("~{}", &current.cwd[home.len()..])
         }
         _ => current.cwd.clone(),
@@ -211,6 +211,15 @@ fn text_for(current: &State) -> String {
         " {}  ·  {}  ·  thinking: {thinking}  ·  perm: {} ",
         current.model, cwd, current.permissions
     )
+}
+
+/// Whether `path` is `home` itself or lives inside it.
+///
+/// A plain `starts_with` shortened `C:\Users\Adm2\x` to `~2\x`, because the
+/// home directory's name is only a string prefix of that sibling directory.
+fn is_under_home(path: &str, home: &str) -> bool {
+    path.strip_prefix(home)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
 fn bar_sequence_at(cols: usize, rows: usize, text: &str) -> String {
@@ -359,6 +368,23 @@ mod tests {
     fn the_stale_row_is_erased_without_moving_the_cursor() {
         assert_eq!(clear_row_sequence(24), "\x1b7\x1b[24;1H\x1b[2K\x1b8");
         assert_eq!(release_sequence(24), "\x1b[24;1H\x1b[r\n");
+    }
+
+    #[test]
+    fn only_a_real_home_directory_is_shortened_to_a_tilde() {
+        let mut current = State {
+            cwd: "/home/me2/project".to_owned(),
+            home: Some("/home/me".to_owned()),
+            ..State::default()
+        };
+        assert!(
+            text_for(&current).contains(" /home/me2/project "),
+            "a sibling directory with the same prefix must stay absolute"
+        );
+        current.cwd = "/home/me/project".to_owned();
+        assert!(text_for(&current).contains(" ~/project "));
+        current.cwd = "/home/me".to_owned();
+        assert!(text_for(&current).contains(" ~ "));
     }
 
     #[test]
