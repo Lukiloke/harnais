@@ -21,6 +21,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentStatus {
     Running,
+    Progress,
     Waiting,
     Done,
     Error,
@@ -30,6 +31,7 @@ impl AgentStatus {
     fn as_str(&self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::Progress => "progress",
             Self::Waiting => "waiting",
             Self::Done => "done",
             Self::Error => "error",
@@ -131,6 +133,7 @@ impl SubagentManager {
                 let name = string_arg(args, "name").trim().to_owned();
                 let name = if name.is_empty() { "subagent" } else { &name };
                 let context = string_arg(args, "context").trim().to_owned();
+                self.note_progress();
                 let id = self.spawn(name, &task, (!context.is_empty()).then_some(context));
                 format!(
                     "Subagent '{name}' started (id {id}). It works in the background; poll with subagent_status to monitor it and collect its result when it's done."
@@ -141,7 +144,7 @@ impl SubagentManager {
         }
     }
 
-    pub fn spawn(&self, name: &str, task: &str, context: Option<String>) -> String {
+    fn spawn(&self, name: &str, task: &str, context: Option<String>) -> String {
         let id = format!("{:08x}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let state = Arc::new(Mutex::new(AgentState {
             id: id.clone(),
@@ -314,8 +317,11 @@ impl SubagentManager {
             .iter()
             .filter_map(|record| {
                 let state = record.state.lock().ok()?;
-                matches!(state.status, AgentStatus::Running | AgentStatus::Waiting)
-                    .then(|| state.name.clone())
+                matches!(
+                    state.status,
+                    AgentStatus::Running | AgentStatus::Progress | AgentStatus::Waiting
+                )
+                .then(|| state.name.clone())
             })
             .collect()
     }
@@ -366,23 +372,26 @@ impl SubagentManager {
             .join("\n")
     }
 
-    /// Waits briefly when a spawned worker is actively making progress.
-    pub fn wait_progress(&self) {
-        let Ok(started) = self.last_progress.lock() else {
-            return;
-        };
-        let deadline = *started + Duration::from_secs(30);
-        drop(started);
+    pub(crate) fn wait_progress(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
-            let Ok(last) = self.last_progress.lock() else {
+            let Ok(agents) = self.inner.agents.lock() else {
                 return;
             };
-            if last.elapsed() > Duration::from_secs(2) {
-                return;
-            }
-            drop(last);
-            let busy = self.busy_names();
-            if busy.is_empty() {
+            let states = agents
+                .iter()
+                .map(|record| record.state.clone())
+                .collect::<Vec<_>>();
+            drop(agents);
+            let active = states.iter().any(|state| {
+                state.lock().is_ok_and(|state| {
+                    matches!(
+                        state.status,
+                        AgentStatus::Running | AgentStatus::Progress | AgentStatus::Waiting
+                    )
+                })
+            });
+            if !active {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -390,9 +399,21 @@ impl SubagentManager {
     }
 
     /// Records that a worker produced fresh useful progress.
-    pub fn note_progress(&self) {
-        if let Ok(mut last) = self.last_progress.lock() {
-            *last = Instant::now();
+    pub(crate) fn note_progress(&self) {
+        match self.last_progress.lock() {
+            Ok(mut last) => *last = Instant::now(),
+            Err(poisoned) => *poisoned.into_inner() = Instant::now(),
+        }
+        if let Ok(agents) = self.inner.agents.lock() {
+            for record in agents.iter() {
+                let mut state = match record.state.lock() {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if state.status == AgentStatus::Running {
+                    state.status = AgentStatus::Progress;
+                }
+            }
         }
     }
 
