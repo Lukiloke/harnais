@@ -1,6 +1,6 @@
 use rustyline::{
     completion::{Completer, Pair},
-    config::{CompletionType, Configurer},
+    config::{CompletionType, Config as ReadlineConfig},
     error::ReadlineError,
     highlight::Highlighter,
     hint::Hinter,
@@ -274,10 +274,22 @@ impl ConditionalEventHandler for CtrlCClearsLine {
     }
 }
 
+/// Readline behaviour: the first Tab lists every candidate.
+///
+/// Rustyline only lists ambiguous completions on a *second* Tab by default
+/// (`completion_show_all_if_ambiguous` is off), so typing `/` and pressing Tab
+/// looked like nothing happened. The reference prompt opens its menu on the
+/// first Tab, so ask rustyline for the same.
+fn readline_config() -> ReadlineConfig {
+    ReadlineConfig::builder()
+        .completion_type(CompletionType::List)
+        .completion_show_all_if_ambiguous(true)
+        .build()
+}
+
 pub fn editor() -> rustyline::Result<Editor<CommandCompleter, rustyline::history::DefaultHistory>> {
-    let mut editor = Editor::<CommandCompleter, rustyline::history::DefaultHistory>::new()?;
+    let mut editor = Editor::with_config(readline_config())?;
     editor.set_helper(Some(CommandCompleter));
-    editor.set_completion_type(CompletionType::List);
     editor.bind_sequence(
         KeyEvent::ctrl('C'),
         EventHandler::Conditional(Box::new(CtrlCClearsLine)),
@@ -341,6 +353,19 @@ mod tests {
         } else {
             assert_eq!(colored, PROMPT);
         }
+    }
+
+    #[test]
+    fn the_first_tab_already_lists_ambiguous_completions() {
+        let config = readline_config();
+        assert!(matches!(config.completion_type(), CompletionType::List));
+        assert!(config.completion_show_all_if_ambiguous());
+        // A bare `/` matches every command, so it is exactly the case where
+        // rustyline used to stay silent until a second Tab.
+        let history = rustyline::history::DefaultHistory::new();
+        let context = Context::new(&history);
+        let (_, candidates) = CommandCompleter.complete("/", 1, &context).unwrap();
+        assert_eq!(candidates.len(), COMMANDS.len());
     }
 
     #[test]
