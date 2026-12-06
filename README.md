@@ -1,5 +1,7 @@
 # BETA - hArnaïs
 
+The Rust implementation of this agent lives in [`rust-port/`](rust-port/README.md) — build it with `cargo build --release --manifest-path rust-port/Cargo.toml`. Everything below describes the Python reference.
+
 A minimal terminal AI coding agent ; ~3,200 lines of Python, no framework. You talk to an OpenAI-compatible model; it runs a tool loop against your shell, spawns background subagents, and asks before doing anything dangerous.
 
 

@@ -1,80 +1,138 @@
-# Harnais — Rust port
+# hArnaïs — Rust
 
-This is a separate Rust implementation of Harnais. The original Python source and its tests remain unchanged. The Rust crate is in `rust-port/`; run commands below from the repository root unless noted otherwise, so it reads the root `config.json` and `.env` files.
+A minimal terminal coding agent: one static binary, no runtime, no framework. You
+talk to any OpenAI-compatible model; it runs a tool loop against your shell,
+spawns background subagents, and asks before doing anything your permission mode
+does not allow.
 
-## Requirements
+The Python implementation at the repository root is the reference this port is
+checked against; this directory is the Rust version and is what the binary
+builds from.
 
-- Rust stable toolchain (`cargo` and `rustc`)
-- An OpenAI-compatible chat-completions endpoint
-- Linux, macOS, or Windows. Shell commands run through `sh -c` on Unix and `cmd.exe /C` on Windows, so shell syntax and available tools differ by platform. The system prompt sent to the model is adjusted accordingly: it mentions `cmd.exe` and Windows shell syntax on Windows, and a Linux terminal elsewhere.
+## Features
 
-Create a local `config.json` in the repository root (it is ignored by Git):
+- Interactive TUI: streaming Markdown, compact tool panels, anchored status bar
+- Shell tool (`bash`) with three permission modes
+- Background subagents (`spawn_subagent` / `subagent_status`) with their own policy
+- Progress-aware tool budget with repetition detection and a closing summary
+- Sessions: autosave, named saves, resume, export/import, working directory restored
+- Headless mode for one-shot tasks with an optional context file
+- Tab completion for commands, their arguments and file paths
 
-```json
-{
-  "base_url": "https://api.openai.com/v1",
-  "model": "your-model",
-  "api_key": "",
-  "thinking_arg": "reasoning_effort",
-  "thinking_level": "high",
-  "max_tool_rounds": 30,
-  "headless_max_rounds": 40,
-  "permissions": "allow",
-  "subagent_permissions": "excluded"
-}
-```
-
-Set the key in `.env` or the process environment; `.env` takes effect only for variables not already set (the first occurrence of a duplicated key wins):
-
-```sh
-printf 'HARNESS_API_KEY=your-key\n' > .env
-```
-
-`base_url` should be the API base (for example, ending in `/v1`, not `/chat/completions`). `api_key` can instead be set in `config.json`. The `thinking_arg` and `thinking_level` fields are optional; the default argument name is `reasoning_effort`, and no reasoning field is sent if `thinking_level` is omitted. The two round-limit fields default to 30 and 40 respectively.
-
-## Build and run
-
-From the repository root:
-
-```sh
-cargo build --manifest-path rust-port/Cargo.toml
-cargo run --manifest-path rust-port/Cargo.toml
-cargo run --manifest-path rust-port/Cargo.toml -- --headless "fix the failing tests"
-cargo run --manifest-path rust-port/Cargo.toml -- --headless "refactor X" --context notes.md --permissions allow
-cargo run --manifest-path rust-port/Cargo.toml -- --help
-```
-
-For an optimized binary:
+## Quick start
 
 ```sh
 cargo build --release --manifest-path rust-port/Cargo.toml
+
+cp config.example.json config.json          # base_url, model, permissions
+echo 'HARNESS_API_KEY=sk-...' >> .env       # or put api_key in config.json
+./rust-port/target/release/harnais          # interactive
 ```
 
-The headless CLI defaults to `override` permissions, as the Python version does. Pass `--permissions allow`, `excluded`, or `override` to choose another policy. Headless mode has no approval prompt: commands the selected mode does not approve are denied and the denial is returned to the model.
+Run it from the directory that holds your `config.json`: the agent reads
+`config.json` and `.env` from the current directory, and sessions record the
+directory a conversation was started in.
 
-Text that follows `--headless` is the task itself, so a literal `--help` there is treated as task text rather than a help request. Usage errors (missing task, invalid `--permissions` value, unreadable `--context` file) print the Python messages on stderr and exit with status 2; provider failures exit with status 1.
+Headless:
 
-## Interactive controls
+```sh
+./rust-port/target/release/harnais --headless "fix the failing tests"
+./rust-port/target/release/harnais --headless "refactor X" --context notes.md --permissions allow
+```
 
-- `/exit`, `/clear`, `/continue`, `/help`
-- `/think off|low|medium|high`
-- `/permissions allow|excluded|override` (saved to `config.json`)
-- `/subagents`, `/subagents perm allow|excluded|override`
-- `/save [name]`, `/resume [name]`, `/sessions`, `/export <file>`, `/import <file>`
-- Tab completion for slash commands, their arguments, and file/directory paths; ↑/↓ history
-- Ctrl+C at the prompt clears the current line (and exits on an empty line). Ctrl+C during a turn stops the shell command if one is running (including the rest of a compound `a & b & c` line), drops the messages added by that turn (the history before it is kept), prints `· interrupted, removed from context`, and returns to the prompt.
+Usage errors (missing task, bad `--permissions` value, unreadable `--context`
+file) exit 2; a provider failure exits 1. Text after `--headless` is the task,
+so a literal `--help` there is task text, not a help request.
 
-Permission checks intentionally use the same simple command-prefix lists as the Python implementation. They are convenience prompts, **not a security boundary**.
+## Configuration
+
+`config.json` (required, Git-ignored):
+
+| Field | Default | Meaning |
+|-------------|---------|---------|
+| `base_url` | — | API base, e.g. `https://api.openai.com/v1` (not `/chat/completions`) |
+| `model` | — | model name sent with every request |
+| `api_key` | — | optional; `HARNESS_API_KEY` wins over it |
+| `thinking_arg` | `reasoning_effort` | request field used for the thinking level |
+| `thinking_level` | none | `off`/`low`/`medium`/`high`; absent or empty sends no field |
+| `max_tool_rounds` | `30` | interactive round cap |
+| `headless_max_rounds` | `40` | cap for headless runs and subagents |
+| `permissions` | `allow` | shell policy, see below |
+| `subagent_permissions` | `excluded` | default policy for subagents |
+
+`.env` is read from the same directory; values already set in the environment
+win, and for a duplicated key the first occurrence wins.
+
+## Permissions
+
+Switch with `/permissions <mode>`; the choice is persisted to `config.json`.
+
+| Mode | Behaviour |
+|-------------|-----------|
+| `allow` | read-only commands run free; anything else asks y/n |
+| `excluded` | deny-list (`rm`, `git push`, `sudo`, `curl`, …) asks; the rest runs free |
+| `override` | everything runs, no prompts |
+
+The checks are the same command-prefix lists as the reference implementation:
+convenience prompts, **not a security boundary**. Headless runs cannot ask, so a
+command the mode does not approve is denied and the denial is returned to the
+model.
+
+## Slash commands
+
+`/help` · `/exit` · `/clear` · `/continue` · `/think <off|low|medium|high>` ·
+`/permissions <allow|excluded|override>` · `/subagents [perm <mode>]` ·
+`/save [name]` · `/resume [name]` · `/sessions` ·
+`/session resume [name]|export <file>|import <file>` · `/export <file>` ·
+`/import <file>`
+
+`Tab` completes commands, their arguments and paths (the first Tab lists every
+match). `↑`/`↓` walk the history. `Ctrl+C` clears a typed line, and on an empty
+line exits; during a turn it kills the running command, drops the messages that
+turn added, prints `· interrupted, removed from context`, and keeps the REPL.
 
 ## Sessions
 
-Sessions are stored as versioned JSON under `~/.harnais/sessions/`. The current context is autosaved to `current.json` after each completed chat turn and after `/continue`; `/save` writes a named copy. `/sessions` lists the newest files first, `/resume` loads the newest or a named file, and `/export`/`/import` move a session to or from an arbitrary path.
+Versioned JSON files under `~/.harnais/sessions/`. A conversation is autosaved
+after every turn into its own timestamped file; `current.json` is the slot used
+before the first turn and by `/save`. Each file carries the messages plus model,
+thinking level, permission mode and working directory; a resume applies the
+thinking level, the permissions and the directory (the model stays the one you
+started with). Loading replaces the stored system prompt and repairs an
+incomplete tool-call tail, so a session cut mid-call is still sendable. Writes go
+through a unique same-directory temp file and an atomic rename.
 
-Each file carries the conversation plus model, thinking level, and permission mode. Resuming applies the stored thinking level and permissions (but not the model, matching Python). Loading always replaces the stored system prompt with the current one and repairs an incomplete tool-call tail before the context is sent again. Writes use a same-directory temporary file and an atomic rename, so a crash cannot leave a truncated session. A malformed settings field is ignored independently, without discarding the other valid fields.
+## Terminal behaviour
 
-## Terminal behavior
+Answers stream as ANSI Markdown (about 15 frames per second) and are reprinted
+once as final Markdown when the turn ends. Tool calls appear as
+`⚙ shell` panels with at most six output lines. Reasoning is shown in grey
+before the answer. A live frame that would outgrow the screen is dropped and the
+whole answer is printed once at the end, which keeps scrolling from corrupting
+the cursor.
 
-Answers are rendered as ANSI Markdown while streaming (throttled to roughly 15 frames per second) and replaced by the final Markdown when the turn ends. Tool calls appear as compact command/output panels; reasoning is shown in grey. Live frames are capped to the rows left above the prompt and status bar: if an answer would outgrow the screen, live drawing stops, the last small frame is cleared, and the complete answer is printed once at the end. This avoids cursor corruption after terminal scrolling. The anchored status bar (model · directory · thinking level) is drawn in the terminal's reserved bottom rows on Unix and on Windows consoles with VT support. It is best-effort: `rustyline` uses the Windows console API rather than the raw output stream, so redraws and resizes can differ from the Python `prompt_toolkit` implementation. The typing prompt is the two-cell `▸ ` string, coloured through rustyline's `highlight_prompt` instead of embedding escape codes in it: rustyline measures a prompt by counting characters, so an ANSI prefix was charged as visible width and pushed the typed text nine cells to the right of the triangle. When stdout is not a terminal, the bar and live rendering are disabled.
+The status bar (`model · directory · thinking · perm`) is pinned to the bottom
+row, with the two rows above it left blank and a DECSTBM scroll region keeping
+all output above them. Growing the window erases the row the bar used to occupy
+instead of leaving a white band in the middle; shrinking it below the minimum
+only releases the region, so the bar comes back when the window grows again.
+
+## Subagents
+
+The model can call `spawn_subagent` (name, task, optional context) to start a
+worker thread with its own conversation, and `subagent_status` to read their
+state and results. Each worker runs with `subagent_permissions`; a command that
+needs approval surfaces as a prompt on the main terminal. In headless runs and
+nested workers such commands are denied. `/subagents` lists them.
+
+## Tool budget
+
+`max_tool_rounds` is a starting budget, not a hard wall: while at least half of
+the last five tool results are new, the budget is extended, up to 3× the base.
+A run that repeats the same command and output earns no extension, receives a
+one-shot wrap-up nudge before the cap, and — when the budget really runs out —
+one final request without tools asking for a summary of what was done and what
+remains.
 
 ## Project layout
 
@@ -83,31 +141,50 @@ rust-port/
   Cargo.toml
   Cargo.lock
   README.md
-  PORTING_REPORT.md  compatibility scope and known gaps
+  AUDIT.md            review passes: fixes, tests, verified limits
+  PORTING_REPORT.md   porting scope and reference gaps
   src/
-    main.rs          CLI, interactive loop, sessions commands
+    main.rs          CLI, interactive loop, session commands
     config.rs        config.json and .env loading
     provider.rs      OpenAI-compatible HTTP/SSE client and tool schemas
-    agent.rs         interactive, headless, and subagent tool loops
+    agent.rs         interactive, headless and subagent tool loops
     tools.rs         shell execution and permission modes
-    guard.rs         loop repetition detection and round limits
-    subagents.rs     worker threads, status, and approval handoff
-    sessions.rs      atomic session files, sanitize, export/import
-    render.rs        ANSI Markdown, live answer, and tool output
-    statusbar.rs     reserved scroll region and bottom status bar
-    ui.rs            rustyline input, history, and completion
-    test_support.rs  mock HTTP server and temporary test directories
+    guard.rs         repetition detection and round limits
+    subagents.rs     worker threads, status and approval handoff
+    sessions.rs      atomic session files, sanitising, export/import
+    render.rs        ANSI Markdown, live answer, tool panels
+    statusbar.rs     reserved scroll region and bottom bar
+    ui.rs            rustyline input, history and completion
+    width.rs         display-width accounting
+    atomic.rs        durable file replacement
+    sync.rs          poison-tolerant locking
+    test_support.rs  mock HTTP server and temporary directories
 ```
 
 ## Checks
 
-Run from `rust-port/`:
+From `rust-port/`:
 
 ```sh
-cargo fmt --check
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+cargo fmt -- --check
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-The tests use local mock HTTP servers for provider streaming and agent-loop behavior; they do not need a real API key or network service. On Windows, point `TEMP`/`TMP` at a short path inside `rust-port/target/` if the default temporary directory is restricted. See [`PORTING_REPORT.md`](PORTING_REPORT.md) for the compatibility scope and unverified behavior.
+The tests use local mock HTTP servers, so they need no API key. [`AUDIT.md`](AUDIT.md)
+lists what each review pass actually verified, and
+[`PORTING_REPORT.md`](PORTING_REPORT.md) records the compatibility scope,
+including reference features that were deliberately not ported.
+
+## Known limits
+
+- The status bar is best-effort on Windows consoles; it needs VT processing,
+  which the binary enables at startup.
+- `rustyline` has no window-resize event, so a resize is reconciled at the next
+  prompt or repaint rather than the instant the window changes.
+- Only Windows/MSVC has been built and run here; the Unix process-group and
+  file-permission paths are compiled but unverified.
+- Not ported from the Python version: the setup wizard and global
+  `~/.config/harnais` discovery, the pinned prompt with a queued-turn buffer,
+  and Python's newer interrupt-retention semantics.
