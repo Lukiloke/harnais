@@ -266,11 +266,22 @@ impl ConditionalEventHandler for CtrlCClearsLine {
         _positive: bool,
         ctx: &EventContext,
     ) -> Option<Cmd> {
-        if ctx.line().trim().is_empty() {
-            None
-        } else {
-            Some(Cmd::Replace(Movement::WholeLine, None))
-        }
+        ctrl_c_command(ctx.line())
+    }
+}
+
+/// What Ctrl+C runs on the current line, or `None` to fall through to the
+/// default interrupt (the empty-line quit).
+///
+/// `Cmd::Replace(Movement::WholeLine, None)` reads like the obvious command,
+/// but in rustyline 17 it only moves the cursor home: after Ctrl+C on `hello`,
+/// typing `Z` and pressing Enter submitted `Zhello`. `Cmd::Kill` is what
+/// rustyline binds to its own delete keys and really empties the buffer.
+fn ctrl_c_command(line: &str) -> Option<Cmd> {
+    if line.trim().is_empty() {
+        None
+    } else {
+        Some(Cmd::Kill(Movement::WholeLine))
     }
 }
 
@@ -353,6 +364,17 @@ mod tests {
         } else {
             assert_eq!(colored, PROMPT);
         }
+    }
+
+    #[test]
+    fn ctrl_c_clears_a_typed_line_instead_of_moving_the_cursor() {
+        assert!(matches!(
+            ctrl_c_command("hello"),
+            Some(Cmd::Kill(Movement::WholeLine))
+        ));
+        // An empty box keeps the reference's quit: fall through to the default
+        // interrupt instead of clearing nothing.
+        assert!(ctrl_c_command("   ").is_none());
     }
 
     #[test]
