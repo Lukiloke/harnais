@@ -180,6 +180,8 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
     }
     let mut messages = vec![Message::system(SYSTEM)];
     let mut save_warned = false;
+    // Chosen once per conversation, like the reference's `_autosave_file`.
+    let mut autosave_name: Option<String> = None;
     let mut session = editor().context("could not initialize terminal input")?;
 
     loop {
@@ -221,6 +223,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     &config,
                     &current_cwd(&directory),
                     &mut save_warned,
+                    &mut autosave_name,
                 );
                 println!();
                 println!();
@@ -302,11 +305,19 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     &store,
                     &subagents,
                     name,
+                    &mut autosave_name,
                 )?;
                 update_statusbar(&config);
             }
             Command::Sessions => {
-                resume_from_list(&mut messages, &mut config, &provider, &store, &subagents)?;
+                resume_from_list(
+                    &mut messages,
+                    &mut config,
+                    &provider,
+                    &store,
+                    &subagents,
+                    &mut autosave_name,
+                )?;
                 update_statusbar(&config);
             }
             Command::Session(argument) => {
@@ -323,6 +334,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                                 &provider,
                                 &store,
                                 &subagents,
+                                &mut autosave_name,
                             )?;
                         } else {
                             do_resume(
@@ -332,6 +344,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                                 &store,
                                 &subagents,
                                 rest,
+                                &mut autosave_name,
                             )?;
                         }
                     }
@@ -346,7 +359,14 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                         if rest.is_empty() {
                             println!("{DIM}usage: /session import <file>\x1b[0m");
                         } else {
-                            do_import(&mut messages, &mut config, &provider, &subagents, rest)?;
+                            do_import(
+                                &mut messages,
+                                &mut config,
+                                &provider,
+                                &subagents,
+                                rest,
+                                &mut autosave_name,
+                            )?;
                         }
                     }
                     _ => println!("{DIM}{SESSION_USAGE}\x1b[0m"),
@@ -365,7 +385,14 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     println!("{DIM}{IMPORT_USAGE}\x1b[0m");
                     continue;
                 }
-                do_import(&mut messages, &mut config, &provider, &subagents, path)?;
+                do_import(
+                    &mut messages,
+                    &mut config,
+                    &provider,
+                    &subagents,
+                    path,
+                    &mut autosave_name,
+                )?;
                 update_statusbar(&config);
             }
             Command::Chat(text) => {
@@ -384,6 +411,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     &config,
                     &current_cwd(&directory),
                     &mut save_warned,
+                    &mut autosave_name,
                 );
                 let busy = subagents.busy_names();
                 if !busy.is_empty() {
@@ -462,14 +490,18 @@ fn autosave(
     config: &Config,
     cwd: &Path,
     warned: &mut bool,
+    name: &mut Option<String>,
 ) {
+    let settings = session_settings(config, cwd);
     let result = if messages
         .iter()
         .any(|message| matches!(message, Message::User { .. }))
     {
-        store.autosave(messages, &session_settings(config, cwd))
+        // One name per conversation; deriving it per turn scattered a
+        // single conversation across one timestamped file per turn.
+        store.autosave_into(name, messages, &settings)
     } else {
-        store.save(messages, CURRENT, &session_settings(config, cwd))
+        store.save(messages, CURRENT, &settings)
     };
     if let Err(error) = result {
         if !*warned {
@@ -499,6 +531,7 @@ fn resume_from_list(
     provider: &Provider,
     store: &SessionStore,
     subagents: &SubagentManager,
+    autosave_name: &mut Option<String>,
 ) -> Result<()> {
     let found = store.list();
     print_sessions(&found);
@@ -525,6 +558,7 @@ fn resume_from_list(
             store,
             subagents,
             name.strip_suffix(".json").unwrap_or(name),
+            autosave_name,
         )?;
     } else {
         println!("{DIM}cancelled\x1b[0m");
@@ -539,6 +573,7 @@ fn do_resume(
     store: &SessionStore,
     subagents: &SubagentManager,
     name: &str,
+    autosave_name: &mut Option<String>,
 ) -> Result<()> {
     let path = if name.is_empty() {
         match store.list().first() {
@@ -579,6 +614,11 @@ fn do_resume(
     *messages = loaded;
     apply_session_settings(config, provider, &settings)?;
     subagents.update_config(config.clone());
+    // The resumed file becomes the autosave target, so later turns update it
+    // in place instead of overwriting an unrelated conversation's file.
+    *autosave_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
     println!(
         "{DIM}resumed: {} ({} messages)\x1b[0m",
         path.file_name()
@@ -613,6 +653,7 @@ fn do_import(
     provider: &Provider,
     subagents: &SubagentManager,
     path: &str,
+    autosave_name: &mut Option<String>,
 ) -> Result<()> {
     let source = match std::path::absolute(sessions::expand_user(path)) {
         Ok(source) => source,
@@ -635,6 +676,8 @@ fn do_import(
     *messages = loaded;
     apply_session_settings(config, provider, &settings)?;
     subagents.update_config(config.clone());
+    // An import starts a new conversation: never overwrite the imported file.
+    *autosave_name = None;
     println!(
         "{DIM}imported: {} ({} messages)\x1b[0m",
         source.display(),

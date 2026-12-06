@@ -129,10 +129,21 @@ impl SessionStore {
         Ok(&self.dir)
     }
 
-    /// Writes a conversation autosave once per conversation using the first user prompt.
-    pub fn autosave(&self, messages: &[Message], settings: &SessionSettings) -> Result<PathBuf> {
-        let name = autosave_name(messages);
-        self.save(messages, &name, settings)
+    /// Autosaves under one name per conversation.
+    ///
+    /// The reference keeps `_autosave_file` for the run: the name — a
+    /// timestamp plus a slug of the first prompt — is chosen once, so every
+    /// turn of one conversation overwrites the same file. Deriving it per turn
+    /// scattered a conversation across one timestamped file per turn.
+    /// `target` holds the chosen name and is filled on the first call.
+    pub fn autosave_into(
+        &self,
+        target: &mut Option<String>,
+        messages: &[Message],
+        settings: &SessionSettings,
+    ) -> Result<PathBuf> {
+        let name = target.get_or_insert_with(|| autosave_name(messages));
+        self.save(messages, name.as_str(), settings)
     }
 
     /// Atomically writes `messages` to `dir/name`, replacing any previous file.
@@ -762,8 +773,10 @@ mod tests {
     #[test]
     fn autosaves_first_turn_to_a_timestamped_conversation_file() {
         let (store, dir) = store();
+        let mut target = None;
         let path = store
-            .autosave(
+            .autosave_into(
+                &mut target,
                 &[Message::user("fix window resize")],
                 &SessionSettings::default(),
             )
@@ -771,6 +784,28 @@ mod tests {
         let filename = path.file_name().unwrap().to_string_lossy();
         assert!(filename.starts_with(AUTOSAVE_PREFIX));
         assert!(filename.ends_with("-fix-window-resize.json"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_turn_of_one_conversation_overwrites_the_same_autosave() {
+        let (store, dir) = store();
+        let mut target = None;
+        let mut messages = vec![Message::user("fix window resize")];
+        let first = store
+            .autosave_into(&mut target, &messages, &SessionSettings::default())
+            .unwrap();
+        // A later turn used to mint a new timestamped file every time.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        messages.push(Message::assistant(Some("done".into()), Vec::new()));
+        messages.push(Message::user("and the status bar"));
+        let second = store
+            .autosave_into(&mut target, &messages, &SessionSettings::default())
+            .unwrap();
+        assert_eq!(first, second, "one conversation must keep one autosave");
+        assert_eq!(store.list().len(), 1);
+        let raw: Value = serde_json::from_slice(&fs::read(&second).unwrap()).unwrap();
+        assert_eq!(raw["messages"].as_array().unwrap().len(), 3);
         let _ = fs::remove_dir_all(dir);
     }
 
