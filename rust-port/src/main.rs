@@ -196,7 +196,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
             Command::Exit => break,
             // An empty line has no chat turn; it only gives a waiting
             // subagent a chance to ask for approval.
-            Command::Empty => subagents.pump_permissions(),
+            Command::Empty => subagents.pump_permissions(&mut session),
             Command::Clear => {
                 messages.clear();
                 messages.push(Message::system(SYSTEM));
@@ -396,7 +396,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 update_statusbar(&config);
             }
             Command::Chat(text) => {
-                subagents.pump_permissions();
+                subagents.pump_permissions(&mut session);
                 println!();
                 // A cancelled turn is rolled back inside `agent::chat`; the
                 // history before it is untouched and the REPL keeps running.
