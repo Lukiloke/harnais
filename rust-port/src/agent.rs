@@ -1,7 +1,7 @@
 use anyhow::Result;
+use rustyline::error::ReadlineError;
 use serde_json::Value;
 use std::{
-    io::{self, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -201,7 +201,26 @@ fn final_summary(messages: &mut Vec<Message>, provider: &Provider) -> String {
 /// `except KeyboardInterrupt`, Ctrl+C while that prompt is open means "do not
 /// run this one" and leaves the rest of the turn to finish.
 fn run_interactive_command(command: &str, config: &Config, cancelled: &AtomicBool) -> String {
-    if !approved(config.permissions, command) && !confirm(command, cancelled) {
+    run_interactive_command_with(command, config, cancelled, |prompt| {
+        let mut editor = match crate::ui::editor() {
+            Ok(editor) => editor,
+            // No usable terminal input: deny like a closed stdin.
+            Err(_) => return Err(ReadlineError::Eof),
+        };
+        editor.readline(prompt)
+    })
+}
+
+/// `read_answer` is the readline call; separating it keeps the interruption
+/// branch testable without a terminal.
+fn run_interactive_command_with(
+    command: &str,
+    config: &Config,
+    cancelled: &AtomicBool,
+    mut read_answer: impl FnMut(&str) -> Result<String, ReadlineError>,
+) -> String {
+    if !approved(config.permissions, command) && !confirm_with(command, cancelled, &mut read_answer)
+    {
         return "(denied by user)".to_owned();
     }
     if cancelled.load(Ordering::SeqCst) {
@@ -215,20 +234,28 @@ fn run_interactive_command(command: &str, config: &Config, cancelled: &AtomicBoo
     }
 }
 
-fn confirm(command: &str, cancelled: &AtomicBool) -> bool {
+fn confirm_with(
+    command: &str,
+    cancelled: &AtomicBool,
+    read_answer: &mut impl FnMut(&str) -> Result<String, ReadlineError>,
+) -> bool {
     println!("\n\x1b[31m[run?]\x1b[0m\n\x1b[35m\x1b[3m{command}\x1b[0m");
-    print!("{DIM}run this? [y/N] \x1b[0m");
-    let _ = io::stdout().flush();
-    // The read stays synchronous on purpose: a helper thread blocked on stdin
-    // would still be there after a cancellation and would swallow the next
-    // line typed at the REPL. Ctrl+C sets the flag, and the pending prompt is
-    // resolved as soon as the line arrives (or stdin closes).
-    let mut answer = String::new();
-    let read = io::stdin().read_line(&mut answer).is_ok();
-    if cancelled.load(Ordering::SeqCst) {
-        return false;
+    match read_answer(&format!("{DIM}run this? [y/N] \x1b[0m")) {
+        Ok(answer) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+        // Ctrl+C at the panel refuses this command only, like Python's
+        // KeyboardInterrupt around input(): clear the turn-wide flag so the
+        // rest of the turn still runs and the model receives the denial.
+        Err(ReadlineError::Interrupted) => {
+            println!();
+            cancelled.store(false, Ordering::SeqCst);
+            false
+        }
+        // EOF or a read error: deny instead of leaving the turn parked.
+        Err(_) => {
+            println!();
+            false
+        }
     }
-    read && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// Executes one parsed tool call and returns the command label plus tool output.
@@ -840,6 +867,69 @@ mod tests {
             "(interrupted by user)"
         );
         assert!(!marker.exists(), "a cancelled command still ran");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_interrupted_run_panel_denies_without_cancelling_the_turn() {
+        let dir = crate::test_support::temp_dir("run-panel");
+        fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://127.0.0.1:1/v1","model":"test","api_key":"test"}"#,
+        )
+        .unwrap();
+        let config = Config::load_from(&dir).unwrap();
+        let absent = dir.join("gated-absent");
+        let absent_command = format!("mkdir \"{}\"", absent.display());
+
+        // Ctrl+C on the panel refuses this command and clears the turn-wide
+        // flag, so the rest of the turn still runs to its final answer.
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(
+            run_interactive_command_with(&absent_command, &config, &cancelled, |_| Err(
+                ReadlineError::Interrupted
+            )),
+            "(denied by user)"
+        );
+        assert!(
+            !absent.exists(),
+            "an interrupted prompt still ran the command"
+        );
+        assert!(
+            !cancelled.load(Ordering::SeqCst),
+            "Ctrl+C at the panel must not cancel the rest of the turn"
+        );
+
+        // EOF is a refusal too, instead of leaving the turn parked.
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            run_interactive_command_with(&absent_command, &config, &cancelled, |_| Err(
+                ReadlineError::Eof
+            )),
+            "(denied by user)"
+        );
+        assert!(!absent.exists());
+
+        // An explicit "no" stays a refusal.
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            run_interactive_command_with(&absent_command, &config, &cancelled, |_| Ok(
+                "n".to_owned()
+            )),
+            "(denied by user)"
+        );
+        assert!(!absent.exists());
+
+        // An explicit "yes" still executes.
+        let allowed = dir.join("gated-allowed");
+        let allowed_command = format!("mkdir \"{}\"", allowed.display());
+        let cancelled = AtomicBool::new(false);
+        let output = run_interactive_command_with(&allowed_command, &config, &cancelled, |_| {
+            Ok("yes".to_owned())
+        });
+        assert_ne!(output, "(denied by user)");
+        assert!(allowed.exists(), "an explicit yes must run the command");
+
         let _ = fs::remove_dir_all(dir);
     }
 
