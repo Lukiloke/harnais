@@ -103,10 +103,16 @@ impl Config {
         })
     }
 
-    /// Returns a copy with a different active permission mode.
     pub fn with_permissions(&self, mode: PermissionMode) -> Self {
         let mut updated = self.clone();
         updated.permissions = mode;
+        updated
+    }
+
+    /// Returns a copy with a different default subagent permission mode.
+    pub fn with_subagent_permissions(&self, mode: PermissionMode) -> Self {
+        let mut updated = self.clone();
+        updated.subagent_permissions = mode;
         updated
     }
 

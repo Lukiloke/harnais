@@ -259,7 +259,8 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
             }
             Command::SubagentPermissions(mode) => match mode.and_then(PermissionMode::parse) {
                 Some(mode) => {
-                    subagents.set_default_mode(mode);
+                    config = config.with_subagent_permissions(mode);
+                    subagents.update_config(config.clone());
                     println!("{DIM}subagent permissions: {mode}\x1b[0m");
                 }
                 None => println!("{DIM}{SUBAGENTS_USAGE}\x1b[0m"),

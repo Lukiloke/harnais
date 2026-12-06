@@ -294,6 +294,7 @@ pub fn run_headless(
             );
             messages.push(Message::tool(call.id, output));
         }
+        subagents.wait_progress();
     }
     eprintln!(
         "harness: stopped after {} tool rounds without a final answer",
@@ -358,6 +359,7 @@ pub fn run_subagent_agent(
             );
             return;
         }
+        manager.note_progress();
         messages.push(Message::assistant(
             (!content.is_empty()).then_some(content.clone()),
             response.tool_calls.clone(),
@@ -367,6 +369,7 @@ pub fn run_subagent_agent(
                 manager.run_command(&state, command)
             });
             let output = guard.check(&command, &output);
+            manager.note_progress();
             messages.push(Message::tool(call.id, output));
         }
     }
@@ -394,7 +397,7 @@ mod tests {
         test_support::{make_config, MockServer, Reply},
     };
     use serde_json::json;
-    use std::fs;
+    use std::{fs, time::Duration};
 
     /// `chat` reads the process-wide interrupt flag, so tests that drive it
     /// must not overlap with each other.
@@ -426,6 +429,35 @@ mod tests {
                 arguments: args.to_owned(),
             },
         }
+    }
+
+    #[test]
+    fn headless_waits_briefly_for_subagent_progress_before_next_provider_round() {
+        let server = MockServer::start(vec![
+            Reply {
+                status: 200,
+                content_type: "application/json",
+                body: json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"spawn","type":"function","function":{"name":"spawn_subagent","arguments":r#"{"name":"scout","task":"inspect"}"#}}]}}]}).to_string(),
+            },
+            Reply {
+                status: 200,
+                content_type: "application/json",
+                body: json!({"choices":[{"message":{"content":"done","tool_calls":[]}}]}).to_string(),
+            },
+            Reply {
+                status: 200,
+                content_type: "application/json",
+                body: json!({"choices":[{"message":{"content":"scout done","tool_calls":[]}}]}).to_string(),
+            },
+        ]);
+        let (config, dir) = make_config(&server.base_url, json!({"headless_max_rounds": 2}));
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider.clone(), config.clone(), true);
+        let started = Instant::now();
+        let _ = run_headless("inspect", None, &provider, &config, &manager).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(31));
+        let _ = server.finish();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

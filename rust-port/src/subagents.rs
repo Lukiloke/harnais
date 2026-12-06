@@ -6,6 +6,7 @@ use std::{
         Arc, Mutex, RwLock,
     },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -74,6 +75,7 @@ pub struct SubagentManager {
     config: Arc<RwLock<Config>>,
     default_mode: Arc<Mutex<PermissionMode>>,
     headless: bool,
+    last_progress: Arc<Mutex<Instant>>,
 }
 
 impl SubagentManager {
@@ -89,11 +91,16 @@ impl SubagentManager {
             provider,
             config: Arc::new(RwLock::new(config)),
             headless,
+            last_progress: Arc::new(Mutex::new(Instant::now())),
         }
     }
 
     /// Replaces the settings used by subagents spawned from now on.
     pub fn update_config(&self, config: Config) {
+        match self.default_mode.lock() {
+            Ok(mut mode) => *mode = config.subagent_permissions,
+            Err(poisoned) => *poisoned.into_inner() = config.subagent_permissions,
+        }
         match self.config.write() {
             Ok(mut current) => *current = config,
             Err(poisoned) => *poisoned.into_inner() = config,
@@ -104,12 +111,6 @@ impl SubagentManager {
         match self.config.read() {
             Ok(config) => config.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    pub fn set_default_mode(&self, mode: PermissionMode) {
-        if let Ok(mut current) = self.default_mode.lock() {
-            *current = mode;
         }
     }
 
@@ -365,6 +366,36 @@ impl SubagentManager {
             .join("\n")
     }
 
+    /// Waits briefly when a spawned worker is actively making progress.
+    pub fn wait_progress(&self) {
+        let Ok(started) = self.last_progress.lock() else {
+            return;
+        };
+        let deadline = *started + Duration::from_secs(30);
+        drop(started);
+        while Instant::now() < deadline {
+            let Ok(last) = self.last_progress.lock() else {
+                return;
+            };
+            if last.elapsed() > Duration::from_secs(2) {
+                return;
+            }
+            drop(last);
+            let busy = self.busy_names();
+            if busy.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Records that a worker produced fresh useful progress.
+    pub fn note_progress(&self) {
+        if let Ok(mut last) = self.last_progress.lock() {
+            *last = Instant::now();
+        }
+    }
+
     /// Joins every spawned subagent; used at the end of headless runs.
     pub fn wait_all(&self) {
         let handles = {
@@ -410,6 +441,16 @@ mod tests {
         let manager = SubagentManager::new(provider, config, false);
         assert_eq!(manager.status_report(), "No subagents have been spawned.");
         assert!(!manager.has_agents());
+    }
+
+    #[test]
+    fn update_config_refreshes_default_mode_for_future_workers() {
+        let config = test_config();
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider, config.clone(), false);
+        assert_eq!(manager.default_mode(), PermissionMode::Excluded);
+        manager.update_config(config.with_subagent_permissions(PermissionMode::Allow));
+        assert_eq!(manager.default_mode(), PermissionMode::Allow);
     }
 
     #[test]
