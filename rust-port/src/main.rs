@@ -166,6 +166,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
     statusbar::enable(
         &config.model,
         config.thinking_level.as_deref().unwrap_or("off"),
+        config.permissions.as_str(),
     );
     let _statusbar = StatusBarGuard;
     let store = SessionStore::default();
@@ -243,7 +244,10 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     continue;
                 };
                 match config.save_permissions(mode, &current_cwd(&directory)) {
-                    Ok(()) => println!("{DIM}permissions: {mode} (saved)\x1b[0m"),
+                    Ok(()) => {
+                        println!("{DIM}permissions: {mode} (saved)\x1b[0m");
+                        statusbar::set_permissions(mode.as_str());
+                    }
                     Err(error) => println!(
                         "\x1b[31mcannot save permissions: {error}\x1b[0m\n{DIM}permissions: {mode} (this session only)\x1b[0m"
                     ),
@@ -295,7 +299,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     &subagents,
                     name,
                 )?;
-                statusbar::set_thinking(config.thinking_level.as_deref().unwrap_or("off"));
+                update_statusbar(&config);
             }
             Command::Sessions => {
                 let found = store.list();
@@ -327,7 +331,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 } else {
                     println!("{DIM}cancelled\x1b[0m");
                 }
-                statusbar::set_thinking(config.thinking_level.as_deref().unwrap_or("off"));
+                update_statusbar(&config);
             }
             Command::Export(path) => {
                 if path.is_empty() {
@@ -342,7 +346,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     continue;
                 }
                 do_import(&mut messages, &mut config, &provider, &subagents, path)?;
-                statusbar::set_thinking(config.thinking_level.as_deref().unwrap_or("off"));
+                update_statusbar(&config);
             }
             Command::Chat(text) => {
                 subagents.pump_permissions();
@@ -388,6 +392,11 @@ impl Drop for StatusBarGuard {
 /// The process working directory, which a resumed session may have changed.
 fn current_cwd(fallback: &Path) -> PathBuf {
     env::current_dir().unwrap_or_else(|_| fallback.to_path_buf())
+}
+
+fn update_statusbar(config: &Config) {
+    statusbar::set_thinking(config.thinking_level.as_deref().unwrap_or("off"));
+    statusbar::set_permissions(config.permissions.as_str());
 }
 
 fn session_settings(config: &Config, cwd: &Path) -> SessionSettings {

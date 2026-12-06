@@ -30,6 +30,7 @@ struct State {
     cwd: String,
     home: Option<String>,
     thinking: String,
+    permissions: String,
 }
 
 impl Default for State {
@@ -41,6 +42,7 @@ impl Default for State {
             cwd: String::new(),
             home: None,
             thinking: "off".to_owned(),
+            permissions: "allow".to_owned(),
         }
     }
 }
@@ -59,7 +61,7 @@ pub const fn reserved_rows() -> usize {
 }
 
 /// Reserves the bottom rows and draws the bar. Returns whether it was enabled.
-pub fn enable(model: &str, thinking: &str) -> bool {
+pub fn enable(model: &str, thinking: &str, permissions: &str) -> bool {
     if !io::stdout().is_terminal()
         || env::var_os("TERM").is_some_and(|value| value == "dumb")
         || !ensure_ansi()
@@ -80,6 +82,7 @@ pub fn enable(model: &str, thinking: &str) -> bool {
         .unwrap_or_default();
     current.home = crate::sessions::home_dir().map(|path| path.display().to_string());
     current.thinking = thinking.to_owned();
+    current.permissions = permissions.to_owned();
     write_raw(&bar_sequence_at(cols, rows, &text_for(&current)));
     true
 }
@@ -88,6 +91,17 @@ pub fn enable(model: &str, thinking: &str) -> bool {
 pub fn set_thinking(level: &str) {
     let mut current = state();
     current.thinking = level.to_owned();
+    if current.active {
+        if let Some((cols, rows)) = refresh_region(&mut current) {
+            draw(&current, cols, rows);
+        }
+    }
+}
+
+/// Updates the shell permission mode shown at the right of the bar.
+pub fn set_permissions(mode: &str) {
+    let mut current = state();
+    current.permissions = mode.to_owned();
     if current.active {
         if let Some((cols, rows)) = refresh_region(&mut current) {
             draw(&current, cols, rows);
@@ -157,7 +171,10 @@ fn text_for(current: &State) -> String {
         }
         _ => current.cwd.clone(),
     };
-    format!(" {}  ·  {}  ·  thinking: {thinking} ", current.model, cwd)
+    format!(
+        " {}  ·  {}  ·  thinking: {thinking}  ·  perm: {} ",
+        current.model, cwd, current.permissions
+    )
 }
 
 fn bar_sequence_at(cols: usize, rows: usize, text: &str) -> String {
@@ -241,11 +258,12 @@ mod tests {
             home: Some("/home/me".to_owned()),
             model: "gpt-test".to_owned(),
             thinking: "high".to_owned(),
+            permissions: "excluded".to_owned(),
             ..State::default()
         };
         assert_eq!(
             text_for(&current),
-            " gpt-test  ·  ~/project  ·  thinking: high "
+            " gpt-test  ·  ~/project  ·  thinking: high  ·  perm: excluded "
         );
     }
 
@@ -257,6 +275,6 @@ mod tests {
             thinking: String::new(),
             ..State::default()
         };
-        assert!(text_for(&current).ends_with("thinking: off "));
+        assert!(text_for(&current).contains("thinking: off"));
     }
 }
