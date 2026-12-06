@@ -20,7 +20,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use commands::{
@@ -288,12 +288,35 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
             }
             Command::Sessions => {
                 let found = store.list();
+                print_sessions(&found);
                 if found.is_empty() {
-                    println!("{DIM}no saved sessions\\x1b[0m");
+                    continue;
                 }
-                for (_, name) in found.into_iter().take(15) {
-                    println!("{DIM}{name}\\x1b[0m");
+                print!("resume number [Enter to cancel] ");
+                let _ = io::stdout().flush();
+                let mut selection = String::new();
+                let selected = match io::stdin().read_line(&mut selection) {
+                    Ok(_) => selection
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|index| (1..=found.len().min(15)).contains(index))
+                        .and_then(|index| found.get(index - 1)),
+                    Err(_) => None,
+                };
+                if let Some((_, name)) = selected {
+                    do_resume(
+                        &mut messages,
+                        &mut config,
+                        &provider,
+                        &store,
+                        &subagents,
+                        name.strip_suffix(".json").unwrap_or(name),
+                    )?;
+                } else {
+                    println!("{DIM}cancelled\x1b[0m");
                 }
+                statusbar::set_thinking(config.thinking_level.as_deref().unwrap_or("off"));
             }
             Command::Export(path) => {
                 if path.is_empty() {
@@ -389,7 +412,15 @@ fn autosave(
     cwd: &Path,
     warned: &mut bool,
 ) {
-    if let Err(error) = store.save(messages, CURRENT, &session_settings(config, cwd)) {
+    let result = if messages
+        .iter()
+        .any(|message| matches!(message, Message::User { .. }))
+    {
+        store.autosave(messages, &session_settings(config, cwd))
+    } else {
+        store.save(messages, CURRENT, &session_settings(config, cwd))
+    };
+    if let Err(error) = result {
         if !*warned {
             println!("{DIM}· session persistence unavailable: {error:#}\x1b[0m");
             *warned = true;
@@ -429,7 +460,7 @@ fn do_resume(
         match store.find(name) {
             Some(path) => path,
             None => {
-                println!("{DIM}no session matching '{name}'\\x1b[0m");
+                println!("{DIM}no session matching '{name}'\x1b[0m");
                 return Ok(());
             }
         }
@@ -520,10 +551,40 @@ fn do_import(
     Ok(())
 }
 
+fn print_sessions(found: &[(SystemTime, String)]) {
+    if found.is_empty() {
+        println!("{DIM}no saved sessions\x1b[0m");
+        return;
+    }
+    for (index, (_, name)) in found.iter().take(15).enumerate() {
+        println!("{DIM}{:>2}. {name}\x1b[0m", index + 1);
+    }
+}
+
+#[cfg(test)]
+fn session_list_lines(found: &[(SystemTime, String)]) -> Vec<String> {
+    if found.is_empty() {
+        return vec!["no saved sessions".to_owned()];
+    }
+    found
+        .iter()
+        .take(15)
+        .enumerate()
+        .map(|(index, (_, name))| format!("{:>2}. {name}", index + 1))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sessions_list_numbers_choices_and_handles_empty_list() {
+        let found = vec![(SystemTime::now(), "autosave-one.json".to_owned())];
+        assert_eq!(session_list_lines(&found), vec![" 1. autosave-one.json"]);
+        assert_eq!(session_list_lines(&[]), vec!["no saved sessions"]);
+    }
 
     #[test]
     fn resumed_settings_apply_thinking_and_permissions_but_not_model() {

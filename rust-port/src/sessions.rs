@@ -27,6 +27,8 @@ use crate::{
 pub const VERSION: u64 = 1;
 /// Autosave target, overwritten after every turn.
 pub const CURRENT: &str = "current.json";
+/// Autosave file name prefix, followed by timestamp and a slug of first turn.
+pub const AUTOSAVE_PREFIX: &str = "autosave-";
 /// An import is data, but not that much data.
 pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
@@ -125,6 +127,12 @@ impl SessionStore {
     fn ready_dir(&self) -> io::Result<&Path> {
         fs::create_dir_all(&self.dir)?;
         Ok(&self.dir)
+    }
+
+    /// Writes a conversation autosave once per conversation using the first user prompt.
+    pub fn autosave(&self, messages: &[Message], settings: &SessionSettings) -> Result<PathBuf> {
+        let name = autosave_name(messages);
+        self.save(messages, &name, settings)
     }
 
     /// Atomically writes `messages` to `dir/name`, replacing any previous file.
@@ -403,8 +411,25 @@ pub fn expand_user(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Turns user input into a safe session filename.
-pub fn named(name: &str) -> String {
+/// Creates the timestamp-prefixed autosave file name from the first user turn.
+pub fn autosave_name(messages: &[Message]) -> String {
+    let first = messages.iter().find_map(|message| match message {
+        Message::User { content } if !content.trim().is_empty() => Some(content.trim()),
+        _ => None,
+    });
+    let line = first
+        .and_then(|text| text.lines().next())
+        .unwrap_or_default();
+    let slug = slugify(line, 40);
+    let stamp = timestamp("%Y%m%d-%H%M%S");
+    if slug.is_empty() {
+        format!("{AUTOSAVE_PREFIX}{stamp}.json")
+    } else {
+        format!("{AUTOSAVE_PREFIX}{stamp}-{slug}.json")
+    }
+}
+
+fn slugify(name: &str, max_chars: usize) -> String {
     let mut slug = String::new();
     let mut separator = false;
     for character in name.trim().chars() {
@@ -417,10 +442,16 @@ pub fn named(name: &str) -> String {
         } else {
             separator = true;
         }
+        if slug.len() >= max_chars {
+            break;
+        }
     }
-    // Python strips leading and trailing hyphens after substitution; keep
-    // explicitly typed hyphens inside the name but not at its boundaries.
-    let slug = slug.trim_matches('-');
+    slug.trim_matches('-').to_owned()
+}
+
+/// Turns user input into a safe session filename.
+pub fn named(name: &str) -> String {
+    let slug = slugify(name, usize::MAX);
     if slug.is_empty() {
         format!("{}.json", timestamp("%Y%m%d-%H%M%S"))
     } else {
@@ -726,6 +757,21 @@ mod tests {
         let store = SessionStore::new(&path);
         assert!(store.list().is_empty());
         assert!(store.find("anything").is_none());
+    }
+
+    #[test]
+    fn autosaves_first_turn_to_a_timestamped_conversation_file() {
+        let (store, dir) = store();
+        let path = store
+            .autosave(
+                &[Message::user("fix window resize")],
+                &SessionSettings::default(),
+            )
+            .unwrap();
+        let filename = path.file_name().unwrap().to_string_lossy();
+        assert!(filename.starts_with(AUTOSAVE_PREFIX));
+        assert!(filename.ends_with("-fix-window-resize.json"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
