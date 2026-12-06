@@ -65,3 +65,72 @@ Piped interactive smoke tests with an isolated `USERPROFILE`/`HOME` and a tempor
 - Fix commits: `e73334f`, `134e737`, `1bd0915`, `6ec6d38`, `517c65a`, `3eb6bcf`; this audit is a separate documentation commit.
 - Python files and unrelated workspace files remain unchanged; only `rust-port/` sources and this report are staged.
 - Push of `rust-port` was requested by the owner and performed only after the checks above.
+
+## Second review pass (window resize, Tab suggestions, code-wide sweep)
+
+Requested by the owner: push the history rewrite, fix the white band seen when
+resizing the window, fix the missing suggestions after `/`, then audit the whole
+code base and commit one fix per real defect. Every claim below was checked
+twice: once by reading the code path and once by running the build.
+
+Fixed (each with the listed coverage):
+
+- `1a79954` **Bar row left behind by a taller window.** `refresh_region` only
+  re-reserved the scroll region and repainted the bar on the new bottom row;
+  the white row painted before the resize stayed on screen as a band in the
+  middle of the transcript. The row is now erased before re-reserving. Covered
+  by `statusbar::tests::a_taller_window_clears_the_row_the_bar_used_to_occupy`
+  and `the_stale_row_is_erased_without_moving_the_cursor`.
+- `301c0c6` **Suggestions after `/`.** Rustyline lists ambiguous completions
+  only on a second Tab unless `completion_show_all_if_ambiguous` is set; the
+  option does not exist before rustyline 17, so the dependency moved from 15 to
+  17 (17.0.2) and the option is requested. Covered by
+  `ui::tests::the_first_tab_already_lists_ambiguous_completions`.
+- `5197749` **Bar lost after a very short window.** A window too small for the
+  gap and the bar turned the bar off permanently, so it never came back when the
+  window grew. Only the scroll region is released now. Covered by
+  `statusbar::tests::a_window_shrunk_below_the_bar_keeps_it_enabled_for_later_growth`.
+- `a6e2b03` **Permission segment after a failed save.** `save_permissions`
+  applies the new mode in memory and the message says "this session only", but
+  the bar was refreshed only on the success path and kept the old mode.
+- `125b3d3` **`~` shortening of a sibling directory.** The bar used a string
+  prefix, so `C:\Users\Adm2` became `~2` under home `C:\Users\Adm`. A path
+  separator is required now. Covered by
+  `statusbar::tests::only_a_real_home_directory_is_shortened_to_a_tilde`, plus
+  the older sibling case.
+
+Checked and found *not* to be defects (so no change):
+
+- A timed-out shell command reports no "[timeout]" notice: the reference does
+  not either, it only appends the exit code.
+- `delta.reasoning` (the field this provider streams) is ignored, exactly like
+  the reference, which reads `reasoning_content` only.
+- `/subagents` stamps a "done" agent with the current time: the reference does
+  the same.
+- `sessions::find` slugifies the query, so a name with its `.json` suffix only
+  resolves through the callers that strip it first; every caller does.
+- `ui::complete_paths` returns nothing on Tab after whitespace while the
+  reference lists the directory: deliberate, and asserted by an existing test.
+- No rustyline input event exists for a window resize (`Event` is only
+  `Any`/`KeySeq`/`Mouse`), so a resize is handled at the next prompt boundary
+  or repaint. The band is now erased there instead of persisting for the run.
+
+Verification performed for this pass (Windows/MSVC):
+
+- `cargo fmt -- --check`, `cargo test --all-targets`: **119 passed, 0 failed**.
+- `cargo clippy --all-targets -- -D warnings`: passed.
+- `cargo build --release`: passed.
+- Real PTY runs of the release binary (`script`-free, through a ConPTY session),
+  not piped stdin:
+  - `/` + one Tab now prints the eight-command list (before: nothing until the
+    second Tab).
+  - Shrinking 28 -> 20 rows and growing back to 40 emits `row 20` + erase before
+    drawing the bar on row 40; the pre-fix binary emitted no such erase.
+  - Shrinking to 4 rows and back to 40 dropped the bar for good before the fix;
+    the bar is drawn again now.
+  - A full turn through `https://api.numes.ai/api/v1` (`amazon/ergo-1.0:free`,
+    local `config.json` only, never committed) ran the `bash` tool, showed the
+    `$ echo hello-from-tool` panel and printed the final answer.
+- Not verified: the band as seen by a human on a real resizable Windows Terminal
+  window (only the emitted sequences and the PTY transcript were inspected), and
+  the same behaviour on Unix.
