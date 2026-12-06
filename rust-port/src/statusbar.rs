@@ -96,10 +96,6 @@ pub fn enable(model: &str, thinking: &str, permissions: &str) -> bool {
     let mut current = state();
     current.active = true;
     current.model = model.to_owned();
-    current.cwd = env::current_dir()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
-    current.home = crate::sessions::home_dir().map(|path| path.display().to_string());
     current.thinking = thinking.to_owned();
     current.permissions = permissions.to_owned();
     // A terminal too short for a gap and a bar stays enabled: `redraw` releases
@@ -138,9 +134,21 @@ pub fn repaint() {
 }
 
 fn redraw(current: &mut State) {
+    refresh_cwd(current);
     if let Some((cols, rows)) = refresh_region(current) {
         draw(current, cols, rows);
     }
+}
+
+/// Re-reads where the process is working.
+///
+/// A resumed or imported session changes the working directory, and the bar
+/// kept showing the directory the program had been launched in.
+fn refresh_cwd(current: &mut State) {
+    current.cwd = env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    current.home = crate::sessions::home_dir().map(|path| path.display().to_string());
 }
 
 /// Re-checks the terminal size after a resize, re-reserving the scroll region.
@@ -385,6 +393,20 @@ mod tests {
         assert!(text_for(&current).contains(" ~/project "));
         current.cwd = "/home/me".to_owned();
         assert!(text_for(&current).contains(" ~ "));
+    }
+
+    #[test]
+    fn the_bar_directory_follows_the_process_working_directory() {
+        let mut current = State {
+            cwd: "a directory the program has left".to_owned(),
+            home: None,
+            ..State::default()
+        };
+        refresh_cwd(&mut current);
+        assert_eq!(
+            current.cwd,
+            env::current_dir().unwrap().display().to_string()
+        );
     }
 
     #[test]
