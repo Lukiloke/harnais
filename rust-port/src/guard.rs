@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Repetition detection, a pre-cap wrap-up nudge, and a final tool-round circuit breaker.
 pub struct Guard {
@@ -7,7 +7,8 @@ pub struct Guard {
     max_rounds: usize,
     nudge_before: usize,
     seen: HashMap<(String, String), usize>,
-    extended: bool,
+    /// Novelty of the most recent tool results, like Python's `recent_novel`.
+    recent_novel: VecDeque<bool>,
     nudged: bool,
 }
 
@@ -23,7 +24,7 @@ impl Guard {
             max_rounds: max_rounds.max(1),
             nudge_before,
             seen: HashMap::new(),
-            extended: false,
+            recent_novel: VecDeque::new(),
             nudged: false,
         }
     }
@@ -34,12 +35,11 @@ impl Guard {
         if self.round <= self.max_rounds {
             return true;
         }
-        if self.round <= self.base_rounds.saturating_mul(3) && self.extended && self.progressing() {
+        if self.round <= self.base_rounds.saturating_mul(3) && self.progressing() {
             self.max_rounds = self
                 .max_rounds
                 .saturating_add(self.base_rounds)
                 .min(self.base_rounds.saturating_mul(3));
-            self.extended = false;
             self.nudged = false;
             return true;
         }
@@ -58,8 +58,14 @@ impl Guard {
         ))
     }
 
+    /// At least half of the five most recent results must be novel, matching
+    /// the reference implementation. One new result after a repeated tail is
+    /// not enough evidence that the run is still making progress.
     fn progressing(&self) -> bool {
-        !self.seen.is_empty() && self.seen.values().any(|count| *count == 1)
+        if self.recent_novel.is_empty() {
+            return false;
+        }
+        self.recent_novel.iter().filter(|novel| **novel).count() * 2 >= self.recent_novel.len()
     }
 
     /// Adds a repeated-command warning to an unchanged tool result and
@@ -71,7 +77,10 @@ impl Guard {
             .and_modify(|count| *count += 1)
             .or_insert(1);
         let is_novel = *count == 1;
-        self.extended |= is_novel;
+        self.recent_novel.push_back(is_novel);
+        while self.recent_novel.len() > 5 {
+            self.recent_novel.pop_front();
+        }
         if is_novel {
             return output.to_owned();
         }
@@ -140,6 +149,24 @@ mod tests {
         }
         assert_eq!(admitted, 15);
         assert!(!guard.next_round());
+    }
+
+    #[test]
+    fn a_repeated_tail_does_not_earn_an_extension_from_older_novel_results() {
+        // The old check asked whether *any* result had ever been novel, so a
+        // single early discovery kept extending a run that then repeated the
+        // same result. Progress is measured on the recent window instead.
+        // The window fills up with repeats: two novel results out of five is
+        // below half, so the budget must not be extended.
+        let mut guard = Guard::new(5);
+        for output in ["first", "same", "same", "same", "same"] {
+            assert!(guard.next_round());
+            guard.check("cmd", output);
+        }
+        assert!(
+            !guard.next_round(),
+            "one novel result among repeated ones must not extend the budget"
+        );
     }
 
     #[test]
