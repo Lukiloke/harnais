@@ -60,6 +60,31 @@ pub const fn reserved_rows() -> usize {
     GAP_ROWS + 1
 }
 
+/// What a terminal size change does to the reserved region.
+#[derive(Debug, PartialEq, Eq)]
+enum RegionChange {
+    /// The size is the one already reserved: nothing to redraw.
+    Unchanged,
+    /// Too short for a gap and a bar: the region is released.
+    TooSmall,
+    /// Re-reserve the region. `stale_row` is the row the bar occupied on the
+    /// previous screen when the window grew: that row keeps the white fill and
+    /// must be erased, or it stays visible in the middle of the transcript.
+    Resize { stale_row: Option<usize> },
+}
+
+fn region_change(previous: Option<(usize, usize)>, next: (usize, usize)) -> RegionChange {
+    let (_, rows) = next;
+    if previous == Some(next) {
+        return RegionChange::Unchanged;
+    }
+    if rows < reserved_rows() + 2 {
+        return RegionChange::TooSmall;
+    }
+    let stale_row = previous.and_then(|(_, old_rows)| (rows > old_rows).then_some(old_rows));
+    RegionChange::Resize { stale_row }
+}
+
 /// Reserves the bottom rows and draws the bar. Returns whether it was enabled.
 pub fn enable(model: &str, thinking: &str, permissions: &str) -> bool {
     if !io::stdout().is_terminal()
@@ -129,18 +154,23 @@ pub fn sync() {
 
 /// Re-reserves the region when the size changed; returns the usable size.
 fn refresh_region(current: &mut State) -> Option<(usize, usize)> {
-    let (cols, rows) = term_size();
-    if current.size == Some((cols, rows)) {
-        return Some((cols, rows));
+    let size = term_size();
+    match region_change(current.size, size) {
+        RegionChange::Unchanged => Some(size),
+        RegionChange::TooSmall => {
+            current.active = false;
+            write_raw(&release_sequence(size.1));
+            None
+        }
+        RegionChange::Resize { stale_row } => {
+            if let Some(row) = stale_row {
+                write_raw(&clear_row_sequence(row));
+            }
+            write_raw(&region_sequence(size.1));
+            current.size = Some(size);
+            Some(size)
+        }
     }
-    if rows < reserved_rows() + 2 {
-        current.active = false;
-        write_raw(&format!("\x1b[{rows};1H\x1b[r\n"));
-        return None;
-    }
-    write_raw(&region_sequence(rows));
-    current.size = Some((cols, rows));
-    Some((cols, rows))
 }
 
 fn draw(current: &State, cols: usize, rows: usize) {
@@ -156,7 +186,7 @@ pub fn disable() {
     current.active = false;
     current.size = None;
     let (_, rows) = term_size();
-    write_raw(&format!("\x1b[{rows};1H\x1b[r\n"));
+    write_raw(&release_sequence(rows));
 }
 
 fn text_for(current: &State) -> String {
@@ -186,6 +216,16 @@ fn bar_sequence_at(cols: usize, rows: usize, text: &str) -> String {
 
 fn region_sequence(rows: usize) -> String {
     format!("\x1b7\x1b[1;{}r\x1b8", rows.saturating_sub(1 + GAP_ROWS))
+}
+
+/// Erases one row without moving the cursor away from where it was.
+fn clear_row_sequence(row: usize) -> String {
+    format!("\x1b7\x1b[{row};1H\x1b[2K\x1b8")
+}
+
+/// Releases the scroll region and leaves the cursor on the last row.
+fn release_sequence(rows: usize) -> String {
+    format!("\x1b[{rows};1H\x1b[r\n")
 }
 
 fn term_size() -> (usize, usize) {
@@ -265,6 +305,37 @@ mod tests {
             text_for(&current),
             " gpt-test  ·  ~/project  ·  thinking: high  ·  perm: excluded "
         );
+    }
+
+    #[test]
+    fn a_taller_window_clears_the_row_the_bar_used_to_occupy() {
+        // Growing keeps the old screen content: the white bar would stay as a
+        // band in the middle unless that row is erased.
+        assert_eq!(
+            region_change(Some((100, 24)), (100, 30)),
+            RegionChange::Resize {
+                stale_row: Some(24)
+            }
+        );
+        // Shrinking loses the row, and a new width repaints the same row.
+        assert_eq!(
+            region_change(Some((100, 30)), (100, 24)),
+            RegionChange::Resize { stale_row: None }
+        );
+        assert_eq!(
+            region_change(Some((100, 24)), (120, 24)),
+            RegionChange::Resize { stale_row: None }
+        );
+        assert_eq!(
+            region_change(Some((100, 24)), (100, 24)),
+            RegionChange::Unchanged
+        );
+    }
+
+    #[test]
+    fn the_stale_row_is_erased_without_moving_the_cursor() {
+        assert_eq!(clear_row_sequence(24), "\x1b7\x1b[24;1H\x1b[2K\x1b8");
+        assert_eq!(release_sequence(24), "\x1b[24;1H\x1b[r\n");
     }
 
     #[test]
