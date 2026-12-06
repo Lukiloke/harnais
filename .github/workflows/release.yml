@@ -4,6 +4,11 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# the release step (softprops/action-gh-release) creates a release and
+# uploads binaries: the default GITHUB_TOKEN is read-only without this
+permissions:
+  contents: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
