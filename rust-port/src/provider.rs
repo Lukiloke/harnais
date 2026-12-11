@@ -5,7 +5,10 @@ use serde_json::{json, Value};
 use std::{
     fmt,
     io::{BufRead, BufReader, Read},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
     thread,
     time::Duration,
 };
@@ -186,6 +189,21 @@ impl Provider {
         messages: &[Message],
         tools: &[Value],
         stream: bool,
+        on_event: impl FnMut(StreamEvent<'_>),
+    ) -> Result<ChatResponse> {
+        static NEVER: AtomicBool = AtomicBool::new(false);
+        self.complete_cancellable(messages, tools, stream, &NEVER, on_event)
+    }
+
+    /// Like [`Provider::complete`], but stops reading the stream as soon as
+    /// `cancelled` is set. The interactive loop uses this so Ctrl+C and the web
+    /// Stop button end a long answer instead of waiting for the last token.
+    pub fn complete_cancellable(
+        &self,
+        messages: &[Message],
+        tools: &[Value],
+        stream: bool,
+        cancelled: &AtomicBool,
         mut on_event: impl FnMut(StreamEvent<'_>),
     ) -> Result<ChatResponse> {
         let config = self
@@ -211,7 +229,7 @@ impl Provider {
         let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
         let response = self.send_with_retries(&endpoint, &config.api_key, &body)?;
         let response = if stream {
-            parse_stream(response, &mut on_event)?
+            parse_stream(response, cancelled, &mut on_event)?
         } else {
             parse_plain(response)?
         };
@@ -377,6 +395,7 @@ fn error_message(error: &Value) -> String {
 
 fn parse_stream(
     response: Response,
+    cancelled: &AtomicBool,
     on_event: &mut impl FnMut(StreamEvent<'_>),
 ) -> Result<ChatResponse> {
     let mut reader = BufReader::new(response);
@@ -388,6 +407,9 @@ fn parse_stream(
     let mut saw_event_data = false;
     let mut usage = None;
     loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(anyhow!("interrupted by user"));
+        }
         line.clear();
         let bytes = reader
             .read_line(&mut line)
@@ -984,6 +1006,29 @@ mod tests {
             ]
         );
         assert_eq!(requests[0]["stream"], true);
+        let _ = std::fs::remove_dir_all(config_dir);
+    }
+
+    #[test]
+    fn a_cancelled_stream_stops_before_reading_any_event() {
+        let server = MockServer::start(vec![Reply {
+            status: 200,
+            content_type: "text/event-stream",
+            body: "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n\n"
+                .to_owned(),
+        }]);
+        let (config, config_dir) = make_config(&server.base_url, json!({}));
+        let provider = Provider::new(config).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let mut events = 0;
+        let result =
+            provider.complete_cancellable(&[Message::user("hello")], &[], true, &cancelled, |_| {
+                events += 1
+            });
+        let requests = server.finish();
+        assert!(result.is_err());
+        assert_eq!(events, 0);
+        assert_eq!(requests.len(), 1);
         let _ = std::fs::remove_dir_all(config_dir);
     }
 

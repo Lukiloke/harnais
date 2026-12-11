@@ -237,7 +237,7 @@ fn run_turn(
             crate::provider::tool_schemas_for(skill.and_then(|skill| skill.tools.as_deref()));
         let started = Instant::now();
         ui.begin();
-        let response = provider.complete(&request, &tools, true, |event| {
+        let response = provider.complete_cancellable(&request, &tools, true, cancelled, |event| {
             ui.stream(event, started);
         });
         let response = match response {

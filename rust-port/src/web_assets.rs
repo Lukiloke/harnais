@@ -15,13 +15,13 @@ pub const PAGE: &str = r##"<!doctype html>
   --bg1:#070b18; --bg2:#101a33; --accent:#67e8f9; --accent2:#a78bfa;
   --text:#e6eeff; --muted:#8b9bbd; --glass:rgba(255,255,255,.06);
   --glass2:rgba(255,255,255,.09); --stroke:rgba(255,255,255,.14);
-  --danger:#ff788c; --ok:#78f0b4; --radius:22px;
+  --danger:#ff788c; --ok:#78f0b4; --on-accent:#08111f; --radius:22px;
 }
 body[data-theme="atelier"]{
   --bg1:#f4efe6; --bg2:#e7dcc8; --accent:#aa5239; --accent2:#6a704a;
   --text:#2d2822; --muted:#7d7264; --glass:rgba(255,255,255,.55);
   --glass2:rgba(255,255,255,.72); --stroke:rgba(45,40,34,.14);
-  --danger:#96322d; --ok:#507846;
+  --danger:#96322d; --ok:#507846; --on-accent:#fff8ee;
 }
 body[data-theme="flux"]{
   --bg1:#050705; --bg2:#0b140b; --accent:#aaff50; --accent2:#5af0aa;
@@ -30,7 +30,7 @@ body[data-theme="flux"]{
   --danger:#ff5a5a; --ok:#5af0aa;
 }
 *{box-sizing:border-box}
-html,body{height:100%}
+html,body{height:100%;overflow-x:hidden}
 body{
   margin:0; color:var(--text); font:15px/1.55 ui-sans-serif,system-ui,"Segoe UI",Inter,sans-serif;
   background:
@@ -76,13 +76,13 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .stream .cursor{display:inline-block;width:8px;height:16px;background:var(--accent);vertical-align:-2px;animation:blink 1s steps(2) infinite}
 @keyframes blink{50%{opacity:0}}
 .reasoning{padding:0 18px 8px;color:var(--muted);font-style:italic;font-size:13px;white-space:pre-wrap}
-.queue{display:flex;flex-direction:column;gap:8px;padding:0 18px 10px}
+.queue{display:flex;flex-direction:column;gap:8px;padding:0 18px 10px;max-height:40vh;overflow-y:auto;flex-shrink:0}
 .qcard{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border-radius:14px;border:1px dashed var(--stroke);background:color-mix(in srgb, var(--accent) 6%, transparent)}
 .qcard .text{flex:1;white-space:pre-wrap;word-break:break-word;font-size:13.5px}
 .qcard .acts{display:flex;gap:4px}
 .icon{border:1px solid var(--stroke);background:var(--glass2);color:var(--text);border-radius:9px;width:26px;height:26px;cursor:pointer;line-height:1}
 .icon:hover{border-color:var(--accent)}
-.qcard textarea{width:100%;min-height:52px;resize:vertical;border-radius:10px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:7px 9px;font:inherit}
+.qcard textarea{flex:1;min-width:0;width:100%;min-height:52px;resize:vertical;border-radius:10px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:7px 9px;font:inherit}
 .composer{padding:12px 14px 14px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:8px}
 .composer textarea{
   width:100%;min-height:52px;max-height:220px;resize:none;padding:12px 14px;border-radius:16px;
@@ -93,8 +93,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .hint{flex:1;color:var(--muted);font-size:12px}
 .btn{border-radius:12px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:8px 14px;cursor:pointer;font:inherit}
 .btn:hover{border-color:var(--accent)}
-.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#08111f;border:none;font-weight:650}
-.btn.ghost{color:var(--muted)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--on-accent);border:none;font-weight:650}
+.btn.ghost{color:var(--text);opacity:.78}
+.btn.ghost:hover{opacity:1}
 .side{display:flex;flex-direction:column;gap:14px;min-height:0;overflow-y:auto}
 .panel{padding:14px 16px}
 .panel h2{margin:0 0 10px;font:600 11px/1 ui-sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
@@ -108,8 +109,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .modal h3{margin:0 0 10px;font-size:15px}
 .modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace}
 .modal .actions{display:flex;gap:10px;justify-content:flex-end}
+.modal .actions .btn.ghost{color:var(--text)}
 .drawer{position:fixed;top:0;right:0;height:100%;width:min(520px,96vw);z-index:30;padding:18px;overflow-y:auto;background:var(--glass2);border-left:1px solid var(--stroke);backdrop-filter:blur(24px);box-shadow:-30px 0 80px rgba(0,0,0,.35)}
 .drawer h2{margin:0 0 4px;font-size:18px}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.drawer-head .icon{width:34px;height:34px;font-size:16px}
 .drawer p.sub{margin:0 0 16px;color:var(--muted);font-size:12.5px}
 .skill{border:1px solid var(--stroke);border-radius:16px;padding:12px 14px;margin-bottom:10px;background:var(--glass)}
 .skill .top{display:flex;justify-content:space-between;gap:10px;align-items:center}
@@ -126,10 +130,36 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .findings li{margin:2px 0}
 .notice{font-size:12px;color:var(--muted);padding:2px 0}
 @media (max-width:900px){
-  main{grid-template-columns:1fr}
+  body{overflow:hidden}
+  main{grid-template-columns:1fr;min-height:0}
   .side{display:none}
-  .app{height:auto;min-height:100vh}
-  .chat{min-height:70vh}
+  .app{height:100dvh;min-height:0;padding:8px;gap:8px}
+  .bar{flex-wrap:wrap;padding:8px 10px;gap:8px}
+  .brand{font-size:14px}
+  .chips{flex:1;min-width:0;gap:6px;justify-content:flex-end}
+  .chip{padding:6px 9px;font-size:11.5px}
+  .chip.muted{display:none}
+  #model{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chat{min-height:0}
+  .messages{padding:12px 12px 4px;gap:10px}
+  .msg{max-width:94%;padding:10px 12px}
+  .stream{padding:0 12px 6px}
+  .reasoning{padding:0 12px 6px}
+  .queue{padding:0 12px 8px;gap:6px}
+  .qcard{padding:8px 9px}
+  .qcard .acts{gap:6px}
+  .icon{width:36px;height:36px;font-size:16px;border-radius:10px}
+  .composer{padding:8px 10px 10px;gap:6px}
+  .composer textarea{min-height:46px;padding:10px 12px}
+  .hint{font-size:11px}
+  .welcome{padding:16px}
+  .welcome h1{font-size:26px}
+  .suggestions{gap:6px;margin-top:10px}
+  .suggestions button{padding:10px 13px}
+  .drawer{width:100vw;padding:14px}
+  .modal{width:calc(100vw - 20px);padding:16px}
+  .modal .actions{flex-wrap:wrap}
+  .modal .actions .btn{flex:1;min-width:120px}
 }
 </style>
 </head>
@@ -193,7 +223,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 </div>
 
 <div class="drawer" id="drawer" hidden>
-  <h2>Skills</h2>
+  <div class="drawer-head"><h2>Skills</h2><button class="icon" id="drawer-close" title="Close">✕</button></div>
   <p class="sub">Installed skills and the first-party marketplace. Every skill gets a heuristic scan for remote scripts, destructive commands, secrets and prompt injection before it can be installed — a warning, not an antivirus.</p>
   <div id="drawer-body"></div>
 </div>
@@ -204,6 +234,8 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 let lastVersion = -1;
 let editing = null;
+let lastQueueSignature = "";
+let lastEditing = null;
 
 async function api(path, body) {
   const response = await fetch(path + "?token=" + encodeURIComponent(token), {
@@ -258,20 +290,43 @@ function render(state) {
     ? "Working… Enter queues the message · Stop cancels the turn"
     : "Enter sends · Shift+Enter newline · Ctrl+K skills";
 
-  $("queue").innerHTML = state.queue.map((item, index) => {
-    if (editing === item.id) {
-      return '<div class="qcard"><textarea id="edit-' + item.id + '">' + escapeHtml(item.text) + "</textarea>" +
-        '<div class="acts"><button class="icon" data-save="' + item.id + '" title="Save">✓</button>' +
-        '<button class="icon" data-cancel="' + item.id + '" title="Cancel">×</button></div></div>';
+  if (editing && !state.queue.some((item) => item.id === editing)) editing = null;
+  const signature = JSON.stringify(state.queue);
+  // Rebuilding the queue while a draft is open would wipe the textarea and
+  // its caret on every streamed chunk. Only rebuild when the queue or the
+  // edited item really changed, and carry the draft over when it does.
+  if (!editing || signature !== lastQueueSignature || lastEditing !== editing) {
+    const draft = editing ? document.getElementById("edit-" + editing) : null;
+    const draftValue = draft ? draft.value : null;
+    const focused = draft !== null && document.activeElement === draft;
+    const caret = draft ? draft.selectionStart : 0;
+    $("queue").innerHTML = state.queue.map((item, index) => {
+      if (editing === item.id) {
+        return '<div class="qcard"><textarea id="edit-' + item.id + '">' + escapeHtml(item.text) + "</textarea>" +
+          '<div class="acts"><button class="icon" data-save="' + item.id + '" title="Save">✓</button>' +
+          '<button class="icon" data-cancel="' + item.id + '" title="Cancel">×</button></div></div>';
+      }
+      return '<div class="qcard"><div class="text">' + escapeHtml(item.text) + "</div>" +
+        '<div class="acts">' +
+        '<button class="icon" data-up="' + item.id + '" title="Move up"' + (index === 0 ? " disabled" : "") + ">↑</button>" +
+        '<button class="icon" data-down="' + item.id + '" title="Move down"' + (index === state.queue.length - 1 ? " disabled" : "") + ">↓</button>" +
+        '<button class="icon" data-edit="' + item.id + '" title="Edit">✎</button>' +
+        '<button class="icon" data-delete="' + item.id + '" title="Delete">✕</button>' +
+        "</div></div>";
+    }).join("");
+    if (draftValue !== null) {
+      const restored = document.getElementById("edit-" + editing);
+      if (restored) {
+        restored.value = draftValue;
+        if (focused) {
+          restored.focus();
+          restored.setSelectionRange(caret, caret);
+        }
+      }
     }
-    return '<div class="qcard"><div class="text">' + escapeHtml(item.text) + "</div>" +
-      '<div class="acts">' +
-      '<button class="icon" data-up="' + item.id + '" title="Move up"' + (index === 0 ? " disabled" : "") + ">↑</button>" +
-      '<button class="icon" data-down="' + item.id + '" title="Move down"' + (index === state.queue.length - 1 ? " disabled" : "") + ">↓</button>" +
-      '<button class="icon" data-edit="' + item.id + '" title="Edit">✎</button>' +
-      '<button class="icon" data-delete="' + item.id + '" title="Delete">✕</button>' +
-      "</div></div>";
-  }).join("");
+    lastQueueSignature = signature;
+    lastEditing = editing;
+  }
 
   $("activity").innerHTML = state.activity.length
     ? state.activity.slice().reverse().map((line) => '<div class="item">' + escapeHtml(line) + "</div>").join("")
@@ -380,7 +435,11 @@ $("queue").addEventListener("click", async (event) => {
   }
   if (button.dataset.save) {
     const text = $("edit-" + id).value.trim();
-    if (text) await api("/api/queue", { op: "edit", id, text });
+    try {
+      if (text) await api("/api/queue", { op: "edit", id, text });
+    } catch (error) {
+      $("hint").textContent = "Cannot edit: " + error.message;
+    }
     editing = null;
     refresh(true);
     return;
@@ -398,6 +457,7 @@ $("welcome").addEventListener("click", (event) => {
   $("composer").requestSubmit();
 });
 
+$("drawer-close").addEventListener("click", () => { $("drawer").hidden = true; });
 $("skills-btn").addEventListener("click", () => openSkills());
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
