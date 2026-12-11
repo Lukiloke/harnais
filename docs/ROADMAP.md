@@ -190,13 +190,38 @@ pour créer, éditer, lister ou reprendre une session.
 
 ## 7. Corrections constatées pendant la relecture
 
-Ces points ne sont pas des features ; ils sont notés ici pour ne pas les perdre.
+Statut après la passe de correction du 11 décembre 2026.
 
-- `SKILLS_USAGE` et `HELP` (`commands.rs:59` et `:64`) ne mentionnent pas
-  `marketplace`, `scan` ni `install`, alors que les deux interfaces les
-  acceptent.
-- La modale web n'expose pas « Always allow » alors que le terminal le fait
-  (`web.rs:743` contre `tui.rs:484`).
-- Le web n'a aucune route de session alors que `/api/save` existe déjà.
-- Le TUI n'a pas de file de messages alors que le web l'a prouvée.
+Corrigé, avec un test ou une reproduction avant/après :
+
+- `SKILLS_USAGE` et `HELP` (`commands.rs:59` et `:64`) ne mentionnaient pas
+  `marketplace`, `scan` ni `install`, et `HELP` omettait `/session rename`.
+  Corrigé dans `1270f2b` ; un test compare désormais les chaînes à la liste des
+  sous-commandes acceptées.
+- `/skills show|rm|scan|install|import` sans argument répondait « no skill named
+  '' » dans le REPL classique. Corrigé dans `f50d535` ; le TUI vérifie aussi
+  l'existence avant de demander une suppression.
+- `install_catalog` réutilisait l'existence du dossier comme drapeau de
+  remplacement : `/skills install` et le marketplace écrasaient sans demande un
+  skill modifié. Corrigé dans `0a5d826` ; le remplacement est une décision
+  séparée, confirmée dans les deux terminaux.
+- Un nom d'outil inconnu dans `tools:` (par exemple `bsh`) ne correspondait à
+  aucun schéma et l'agent ne recevait plus aucun outil, sans message. Corrigé
+  dans `2800464` ; le parsing et l'import refusent un outil inconnu.
+- `--web-port` sans `--web`, ou sans valeur, était ignoré et le shell terminal
+  démarrait. Corrigé dans `e2a7fe2` ; les deux cas sortent avec le code 2.
+
+Manques fonctionnels, volontairement non implémentés ici et renvoyés à la
+roadmap :
+
+- « Always allow » dans la modale web (item B2) : le terminal le propose
+  (`tui.rs:484`), le web non (`web.rs:743`). C'est une fonction à ajouter, pas
+  un défaut de comportement existant.
+- Routes de session dans le web (item B1) : `/api/save` existe, mais lister ou
+  reprendre une session est une fonctionnalité absente, pas une régression.
+- File de messages dans le TUI (item C1) : le web l'a, le terminal non. C'est un
+  manque, pas un bug du terminal.
+
+Par conception :
+
 - Le scan de skills est heuristique ; il ne remplace pas un antivirus.
