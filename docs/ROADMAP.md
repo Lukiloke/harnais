@@ -203,8 +203,11 @@ Corrigé, avec un test ou une reproduction avant/après :
   l'existence avant de demander une suppression.
 - `install_catalog` réutilisait l'existence du dossier comme drapeau de
   remplacement : `/skills install` et le marketplace écrasaient sans demande un
-  skill modifié. Corrigé dans `0a5d826` ; le remplacement est une décision
-  séparée, confirmée dans les deux terminaux.
+  skill modifié.   Corrigé dans `0a5d826` ; le remplacement est une décision
+  séparée, confirmée dans les deux terminaux. Le web signale ensuite un
+  dossier présent mais illisible (`on_disk`) et propose un bouton « Replace »
+  avec une boîte de confirmation, pour qu'un install ne finisse pas sur un
+  « already exists » sans issue.
 - Un nom d'outil inconnu dans `tools:` (par exemple `bsh`) ne correspondait à
   aucun schéma et l'agent ne recevait plus aucun outil, sans message. Corrigé
   dans `2800464` ; le parsing et l'import refusent un outil inconnu.
