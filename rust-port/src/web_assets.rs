@@ -1,0 +1,448 @@
+//! The single page served by `harnais --web`.
+//!
+//! One document, no build step and no external asset: the glass panels, the
+//! queue and the marketplace drawer all live here. The page polls
+//! `/api/state` and posts small JSON actions.
+
+pub const PAGE: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>harnais</title>
+<style>
+:root{
+  --bg1:#070b18; --bg2:#101a33; --accent:#67e8f9; --accent2:#a78bfa;
+  --text:#e6eeff; --muted:#8b9bbd; --glass:rgba(255,255,255,.06);
+  --glass2:rgba(255,255,255,.09); --stroke:rgba(255,255,255,.14);
+  --danger:#ff788c; --ok:#78f0b4; --radius:22px;
+}
+body[data-theme="atelier"]{
+  --bg1:#f4efe6; --bg2:#e7dcc8; --accent:#aa5239; --accent2:#6a704a;
+  --text:#2d2822; --muted:#7d7264; --glass:rgba(255,255,255,.55);
+  --glass2:rgba(255,255,255,.72); --stroke:rgba(45,40,34,.14);
+  --danger:#96322d; --ok:#507846;
+}
+body[data-theme="flux"]{
+  --bg1:#050705; --bg2:#0b140b; --accent:#aaff50; --accent2:#5af0aa;
+  --text:#d8ffd0; --muted:#64785f; --glass:rgba(120,255,120,.05);
+  --glass2:rgba(120,255,120,.09); --stroke:rgba(120,255,120,.18);
+  --danger:#ff5a5a; --ok:#5af0aa;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; color:var(--text); font:15px/1.55 ui-sans-serif,system-ui,"Segoe UI",Inter,sans-serif;
+  background:
+    radial-gradient(1100px 700px at 12% -10%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%),
+    radial-gradient(900px 600px at 95% 0%, color-mix(in srgb, var(--accent2) 20%, transparent), transparent 55%),
+    linear-gradient(160deg, var(--bg1), var(--bg2));
+  background-attachment:fixed;
+}
+.app{max-width:1280px;margin:0 auto;padding:18px;display:flex;flex-direction:column;gap:14px;height:100vh}
+.glass{
+  background:var(--glass); border:1px solid var(--stroke); border-radius:var(--radius);
+  backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%);
+  box-shadow:0 18px 50px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08);
+}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:.2px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
+.tag{font-size:11px;text-transform:uppercase;letter-spacing:.14em;color:var(--muted)}
+.chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.chip{font-size:12px;padding:5px 10px;border-radius:999px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text)}
+.chip.muted{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+select.chip{appearance:none;cursor:pointer}
+button.chip{cursor:pointer}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:0;flex:1}
+.chat{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.messages{padding:18px 18px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1}
+.msg{max-width:88%;padding:11px 14px;border-radius:16px;border:1px solid var(--stroke);white-space:pre-wrap;word-break:break-word}
+.msg.user{align-self:flex-end;background:color-mix(in srgb, var(--accent) 16%, var(--glass2));border-bottom-right-radius:6px}
+.msg.assistant{align-self:flex-start;background:var(--glass2);border-bottom-left-radius:6px}
+.msg.tool{align-self:stretch;max-width:100%;font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);background:color-mix(in srgb, var(--accent2) 8%, transparent)}
+.msg .who{display:block;font:600 10.5px/1 ui-sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.stream{padding:0 18px 8px;white-space:pre-wrap;color:var(--text)}
+.stream .cursor{display:inline-block;width:8px;height:16px;background:var(--accent);vertical-align:-2px;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.reasoning{padding:0 18px 8px;color:var(--muted);font-style:italic;font-size:13px;white-space:pre-wrap}
+.queue{display:flex;flex-direction:column;gap:8px;padding:0 18px 10px}
+.qcard{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border-radius:14px;border:1px dashed var(--stroke);background:color-mix(in srgb, var(--accent) 6%, transparent)}
+.qcard .text{flex:1;white-space:pre-wrap;word-break:break-word;font-size:13.5px}
+.qcard .acts{display:flex;gap:4px}
+.icon{border:1px solid var(--stroke);background:var(--glass2);color:var(--text);border-radius:9px;width:26px;height:26px;cursor:pointer;line-height:1}
+.icon:hover{border-color:var(--accent)}
+.qcard textarea{width:100%;min-height:52px;resize:vertical;border-radius:10px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:7px 9px;font:inherit}
+.composer{padding:12px 14px 14px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:8px}
+.composer textarea{
+  width:100%;min-height:52px;max-height:220px;resize:none;padding:12px 14px;border-radius:16px;
+  border:1px solid var(--stroke);background:var(--glass2);color:var(--text);font:inherit;outline:none;
+}
+.composer textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)}
+.composer-actions{display:flex;align-items:center;gap:10px}
+.hint{flex:1;color:var(--muted);font-size:12px}
+.btn{border-radius:12px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:8px 14px;cursor:pointer;font:inherit}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#08111f;border:none;font-weight:650}
+.btn.ghost{color:var(--muted)}
+.side{display:flex;flex-direction:column;gap:14px;min-height:0;overflow-y:auto}
+.panel{padding:14px 16px}
+.panel h2{margin:0 0 10px;font:600 11px/1 ui-sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.panel .row{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:3px 0}
+.panel .row span:last-child{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
+.panel .item{font-size:12.5px;color:var(--muted);padding:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel .empty{color:var(--muted);font-size:12.5px}
+.overlay{position:fixed;inset:0;background:rgba(3,6,14,.55);backdrop-filter:blur(6px);display:grid;place-items:center;z-index:20}
+.modal{width:min(560px,92vw);padding:20px;border-radius:22px;background:var(--glass2);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45)}
+.modal h3{margin:0 0 10px;font-size:15px}
+.modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace}
+.modal .actions{display:flex;gap:10px;justify-content:flex-end}
+.drawer{position:fixed;top:0;right:0;height:100%;width:min(520px,96vw);z-index:30;padding:18px;overflow-y:auto;background:var(--glass2);border-left:1px solid var(--stroke);backdrop-filter:blur(24px);box-shadow:-30px 0 80px rgba(0,0,0,.35)}
+.drawer h2{margin:0 0 4px;font-size:18px}
+.drawer p.sub{margin:0 0 16px;color:var(--muted);font-size:12.5px}
+.skill{border:1px solid var(--stroke);border-radius:16px;padding:12px 14px;margin-bottom:10px;background:var(--glass)}
+.skill .top{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.skill .name{font-weight:650}
+.skill .desc{color:var(--muted);font-size:12.5px;margin:4px 0 8px}
+.skill .meta{font-size:11.5px;color:var(--muted);margin-bottom:8px}
+.skill .acts{display:flex;gap:6px;flex-wrap:wrap}
+.badge{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;padding:3px 8px;border-radius:999px;border:1px solid var(--stroke)}
+.badge.clean{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+.badge.info{color:var(--muted)}
+.badge.review{color:#f0c674;border-color:#f0c67466}
+.badge.dangerous{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 60%,transparent)}
+.findings{margin:8px 0 0;padding-left:16px;font-size:12px;color:var(--muted)}
+.findings li{margin:2px 0}
+.notice{font-size:12px;color:var(--muted);padding:2px 0}
+@media (max-width:900px){
+  main{grid-template-columns:1fr}
+  .side{display:none}
+  .app{height:auto;min-height:100vh}
+  .chat{min-height:70vh}
+}
+</style>
+</head>
+<body data-theme="orbit">
+<div class="app">
+  <header class="bar glass">
+    <div class="brand"><span class="dot"></span> harnais <span class="tag">web</span></div>
+    <div class="chips">
+      <span class="chip" id="model">model</span>
+      <span class="chip muted" id="cwd">cwd</span>
+      <select class="chip" id="theme" title="Theme">
+        <option value="orbit">Orbit</option>
+        <option value="atelier">Atelier</option>
+        <option value="flux">Flux</option>
+      </select>
+      <button class="chip" id="skills-btn" title="Skills (Ctrl+K)">Skills</button>
+    </div>
+  </header>
+  <main>
+    <section class="chat glass">
+      <div class="messages" id="messages"></div>
+      <div class="stream" id="stream"></div>
+      <div class="reasoning" id="reasoning"></div>
+      <div class="queue" id="queue"></div>
+      <form class="composer" id="composer">
+        <textarea id="input" rows="2" placeholder="Ask harnais…  Enter sends, Shift+Enter adds a line"></textarea>
+        <div class="composer-actions">
+          <span class="hint" id="hint">Enter sends · Shift+Enter newline · Ctrl+K skills</span>
+          <button type="button" class="btn ghost" id="stop" hidden>Stop</button>
+          <button type="submit" class="btn primary" id="send">Send</button>
+        </div>
+      </form>
+    </section>
+    <aside class="side">
+      <section class="panel glass"><h2>Activity</h2><div id="activity"></div></section>
+      <section class="panel glass"><h2>Context</h2><div id="context"></div></section>
+      <section class="panel glass"><h2>Skills</h2><div id="skills"></div></section>
+      <section class="panel glass"><h2>Notices</h2><div id="notice"></div></section>
+    </aside>
+  </main>
+</div>
+
+<div class="overlay" id="approval" hidden>
+  <div class="modal">
+    <h3>Approval required</h3>
+    <pre id="approval-command"></pre>
+    <div class="actions">
+      <button class="btn ghost" id="deny">Deny</button>
+      <button class="btn primary" id="allow">Allow once</button>
+    </div>
+  </div>
+</div>
+
+<div class="drawer" id="drawer" hidden>
+  <h2>Skills</h2>
+  <p class="sub">Installed skills and the first-party marketplace. Every skill is scanned for risky commands before it can be installed.</p>
+  <div id="drawer-body"></div>
+</div>
+
+<script>
+const token = new URLSearchParams(location.search).get("token") || "";
+const $ = (id) => document.getElementById(id);
+let state = null;
+let lastVersion = -1;
+let editing = null;
+
+async function api(path, body) {
+  const response = await fetch(path + "?token=" + encodeURIComponent(token), {
+    method: body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) {
+    let message = response.status + " " + response.statusText;
+    try { message = (await response.json()).error || message; } catch (e) {}
+    throw new Error(message);
+  }
+  return response.json();
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function nearBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}
+
+function render(state) {
+  document.body.dataset.theme = state.meta.theme;
+  $("theme").value = state.meta.theme;
+  $("model").textContent = state.meta.model;
+  $("cwd").textContent = state.meta.cwd;
+  $("cwd").title = state.meta.cwd;
+
+  const messages = $("messages");
+  const stick = nearBottom(messages);
+  messages.innerHTML = state.messages.map((message) => {
+    const who = message.role === "user" ? "You" : message.role === "assistant" ? "harnais" : "tool";
+    return '<div class="msg ' + message.role + '"><span class="who">' + who + "</span>" + escapeHtml(message.text) + "</div>";
+  }).join("");
+  if (state.current) {
+    messages.innerHTML += '<div class="msg user"><span class="who">You · queued now</span>' + escapeHtml(state.current) + "</div>";
+  }
+  if (stick) messages.scrollTop = messages.scrollHeight;
+
+  $("stream").innerHTML = state.stream ? escapeHtml(state.stream) + '<span class="cursor"></span>' : "";
+  $("reasoning").textContent = state.reasoning ? "◌ " + state.reasoning : "";
+  $("stop").hidden = !state.busy;
+  $("send").textContent = state.busy ? "Queue" : "Send";
+  $("hint").textContent = state.busy
+    ? "Working… Enter queues the message · Stop cancels the turn"
+    : "Enter sends · Shift+Enter newline · Ctrl+K skills";
+
+  $("queue").innerHTML = state.queue.map((item, index) => {
+    if (editing === item.id) {
+      return '<div class="qcard"><textarea id="edit-' + item.id + '">' + escapeHtml(item.text) + "</textarea>" +
+        '<div class="acts"><button class="icon" data-save="' + item.id + '" title="Save">✓</button>' +
+        '<button class="icon" data-cancel="' + item.id + '" title="Cancel">×</button></div></div>';
+    }
+    return '<div class="qcard"><div class="text">' + escapeHtml(item.text) + "</div>" +
+      '<div class="acts">' +
+      '<button class="icon" data-up="' + item.id + '" title="Move up"' + (index === 0 ? " disabled" : "") + ">↑</button>" +
+      '<button class="icon" data-down="' + item.id + '" title="Move down"' + (index === state.queue.length - 1 ? " disabled" : "") + ">↓</button>" +
+      '<button class="icon" data-edit="' + item.id + '" title="Edit">✎</button>' +
+      '<button class="icon" data-delete="' + item.id + '" title="Delete">✕</button>' +
+      "</div></div>";
+  }).join("");
+
+  $("activity").innerHTML = state.activity.length
+    ? state.activity.slice().reverse().map((line) => '<div class="item">' + escapeHtml(line) + "</div>").join("")
+    : '<div class="empty">No tool calls yet.</div>';
+
+  $("context").innerHTML =
+    row("thinking", state.meta.thinking) +
+    row("permissions", state.meta.permissions) +
+    row("skill", state.meta.active_skill || "none") +
+    row("tokens", state.meta.tokens.total + " total");
+
+  $("skills").innerHTML = state.meta.skills.length
+    ? state.meta.skills.map((name) => '<div class="item">· ' + escapeHtml(name) + "</div>").join("")
+    : '<div class="empty">No skills discovered.</div>';
+
+  $("notice").innerHTML = state.notice.length
+    ? state.notice.slice(-4).map((line) => '<div class="notice">' + escapeHtml(line) + "</div>").join("")
+    : '<div class="empty">Nothing to report.</div>';
+
+  const approval = $("approval");
+  if (state.approval) {
+    $("approval-command").textContent = state.approval;
+    approval.hidden = false;
+  } else {
+    approval.hidden = true;
+  }
+}
+
+function row(label, value) {
+  return '<div class="row"><span>' + escapeHtml(label) + "</span><span>" + escapeHtml(value) + "</span></div>";
+}
+
+async function refresh(force) {
+  try {
+    const next = await api("/api/state");
+    if (!force && next.version === lastVersion) return;
+    lastVersion = next.version;
+    state = next;
+    render(state);
+  } catch (error) {
+    $("hint").textContent = "Connection lost: " + error.message;
+  }
+}
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("input");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  input.style.height = "auto";
+  try {
+    await api("/api/send", { text });
+    await refresh(true);
+  } catch (error) {
+    $("hint").textContent = "Cannot send: " + error.message;
+  }
+});
+
+$("input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+
+$("input").addEventListener("input", (event) => {
+  const el = event.target;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 220) + "px";
+});
+
+$("stop").addEventListener("click", async () => {
+  await api("/api/interrupt", {});
+  refresh(true);
+});
+
+$("theme").addEventListener("change", async (event) => {
+  await api("/api/theme", { name: event.target.value });
+  refresh(true);
+});
+
+$("allow").addEventListener("click", async () => {
+  await api("/api/approve", { allow: true });
+  refresh(true);
+});
+
+$("deny").addEventListener("click", async () => {
+  await api("/api/approve", { allow: false });
+  refresh(true);
+});
+
+$("queue").addEventListener("click", async (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const id = Number(button.dataset.up || button.dataset.down || button.dataset.edit || button.dataset.delete || button.dataset.save || button.dataset.cancel);
+  if (button.dataset.edit) {
+    editing = id;
+    render(state);
+    return;
+  }
+  if (button.dataset.cancel) {
+    editing = null;
+    render(state);
+    return;
+  }
+  if (button.dataset.save) {
+    const text = $("edit-" + id).value.trim();
+    if (text) await api("/api/queue", { op: "edit", id, text });
+    editing = null;
+    refresh(true);
+    return;
+  }
+  if (button.dataset.delete) await api("/api/queue", { op: "delete", id });
+  if (button.dataset.up) await api("/api/queue", { op: "move", id, delta: -1 });
+  if (button.dataset.down) await api("/api/queue", { op: "move", id, delta: 1 });
+  refresh(true);
+});
+
+$("skills-btn").addEventListener("click", () => openSkills());
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    $("drawer").hidden = true;
+    editing = null;
+    if (state) render(state);
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    openSkills();
+  }
+});
+
+async function openSkills() {
+  const drawer = $("drawer");
+  drawer.hidden = false;
+  $("drawer-body").innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const data = await api("/api/skills");
+    const installed = data.installed.map((skill) => skillCard(skill, true)).join("") || '<div class="empty">No skills installed.</div>';
+    const catalog = data.catalog.map((skill) => skillCard(skill, false)).join("");
+    $("drawer-body").innerHTML =
+      "<h2 style='font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)'>Installed</h2>" +
+      installed +
+      "<h2 style='font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-top:18px'>Marketplace</h2>" +
+      catalog;
+  } catch (error) {
+    $("drawer-body").innerHTML = '<div class="empty">' + escapeHtml(error.message) + "</div>";
+  }
+}
+
+function skillCard(skill, installed) {
+  const scan = skill.scan || { verdict: "clean", findings: [] };
+  const findings = scan.findings.length
+    ? "<ul class='findings'>" + scan.findings.map((f) => "<li><b>" + escapeHtml(f.severity) + "</b> " + escapeHtml(f.rule) + ": " + escapeHtml(f.detail) + "</li>").join("") + "</ul>"
+    : "";
+  const actions = installed
+    ? '<button class="btn" data-activate="' + escapeHtml(skill.name) + '">Use</button>' +
+      '<button class="btn ghost" data-remove="' + escapeHtml(skill.name) + '">Remove</button>'
+    : '<button class="btn primary" data-install="' + escapeHtml(skill.name) + '">Install</button>';
+  return '<div class="skill"><div class="top"><span class="name">' + escapeHtml(skill.name) +
+    '</span><span class="badge ' + escapeHtml(scan.verdict) + '">' + escapeHtml(scan.verdict) + "</span></div>" +
+    '<div class="desc">' + escapeHtml(skill.description) + "</div>" +
+    '<div class="meta">tools: ' + escapeHtml(skill.tools || "all") + "</div>" +
+    '<div class="acts">' + actions + "</div>" + findings + "</div>";
+}
+
+$("drawer").addEventListener("click", async (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  try {
+    if (button.dataset.install) {
+      const name = button.dataset.install;
+      const scan = await api("/api/skills/scan", { name });
+      if (scan.verdict === "dangerous" && !confirm("This skill is flagged dangerous. Install anyway?")) return;
+      await api("/api/skills/install", { name, force: scan.verdict === "dangerous" });
+      await openSkills();
+      refresh(true);
+    }
+    if (button.dataset.remove) {
+      if (!confirm("Remove skill '" + button.dataset.remove + "'?")) return;
+      await api("/api/skills/remove", { name: button.dataset.remove });
+      await openSkills();
+      refresh(true);
+    }
+    if (button.dataset.activate) {
+      await api("/api/skill", { name: button.dataset.activate });
+      refresh(true);
+    }
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+refresh(true);
+setInterval(() => refresh(false), 700);
+</script>
+</body>
+</html>
+"##;

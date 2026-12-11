@@ -1,0 +1,926 @@
+//! Local web interface.
+//!
+//! `harnais --web` serves one page on loopback and drives the same agent loop
+//! as the terminal shells. The page polls a JSON state endpoint; actions are
+//! small POSTs. The server owns one session, a message queue and the skills
+//! marketplace, and it implements [`TurnUi`] so streaming, tool cards and
+//! approvals reach the browser.
+//!
+//! No framework and no new dependency: the HTTP/1.1 subset, the page and the
+//! JSON are all in the binary.
+
+use std::{
+    collections::VecDeque,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+
+use crate::{
+    agent::{self, Confirmation, TurnUi},
+    config::Config,
+    ops,
+    provider::{Message, Provider, StreamEvent, SYSTEM},
+    sessions::{SessionSettings, SessionStore},
+    skills::{self, Skill, SkillStore},
+    subagents::SubagentManager,
+    theme,
+};
+
+pub const DEFAULT_PORT: u16 = 7878;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QueueItem {
+    id: u64,
+    text: String,
+}
+
+/// Messages typed while a turn runs wait here, in order, and can be edited,
+/// moved or deleted before they are sent.
+#[derive(Default)]
+struct Queue {
+    items: VecDeque<QueueItem>,
+    next_id: u64,
+}
+
+impl Queue {
+    fn push(&mut self, text: String) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.items.push_back(QueueItem { id, text });
+        id
+    }
+
+    fn edit(&mut self, id: u64, text: String) -> bool {
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else {
+            return false;
+        };
+        item.text = text;
+        true
+    }
+
+    fn delete(&mut self, id: u64) -> bool {
+        let before = self.items.len();
+        self.items.retain(|item| item.id != id);
+        self.items.len() != before
+    }
+
+    fn move_item(&mut self, id: u64, delta: isize) -> bool {
+        let Some(index) = self.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        let target = index as isize + delta;
+        if target < 0 || target >= self.items.len() as isize {
+            return false;
+        }
+        self.items.swap(index, target as usize);
+        true
+    }
+
+    fn pop(&mut self) -> Option<QueueItem> {
+        self.items.pop_front()
+    }
+
+    fn json(&self) -> Vec<Value> {
+        self.items
+            .iter()
+            .map(|item| json!({ "id": item.id, "text": item.text }))
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ToolCard {
+    command: String,
+    output: String,
+}
+
+/// What the browser sees for the turn that is running now.
+#[derive(Default)]
+struct UiState {
+    stream: String,
+    reasoning: String,
+    tools: Vec<ToolCard>,
+    status: String,
+    approval: Option<String>,
+    answer: Option<bool>,
+}
+
+struct Inner {
+    config: Config,
+    messages: Vec<Message>,
+    queue: Queue,
+    current: Option<String>,
+    busy: bool,
+    activity: Vec<String>,
+    notice: Vec<String>,
+    autosave: Option<String>,
+    save_warned: bool,
+    directory: PathBuf,
+    skills: SkillStore,
+    active_skill: Option<Skill>,
+    store: SessionStore,
+    provider: Provider,
+    subagents: SubagentManager,
+    version: u64,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    ui: Mutex<UiState>,
+    approval: Condvar,
+}
+
+impl Shared {
+    fn new(config: Config, directory: PathBuf, resume: Option<Option<String>>) -> Result<Self> {
+        let provider = Provider::new(config.clone())?;
+        let subagents = SubagentManager::new(provider.clone(), config.clone(), false);
+        let store = SessionStore::default();
+        let mut config = config;
+        let mut messages = vec![Message::system(SYSTEM)];
+        let mut autosave = None;
+        if let Some(name) = resume {
+            let path = if name.as_deref().unwrap_or_default().is_empty() {
+                store.list().first().map(|(_, name)| store.dir().join(name))
+            } else {
+                store.find(name.as_deref().unwrap_or_default())
+            };
+            if let Some(path) = path {
+                let mut settings = SessionSettings::default();
+                if let Ok(loaded) = store.load(&path, Some(&mut settings)) {
+                    messages = loaded;
+                    let _ = ops::apply_session_settings(&mut config, &provider, &settings, true);
+                    autosave = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let skills = SkillStore::discover(&directory);
+        Ok(Self {
+            inner: Mutex::new(Inner {
+                config,
+                messages,
+                queue: Queue::default(),
+                current: None,
+                busy: false,
+                activity: Vec::new(),
+                notice: Vec::new(),
+                autosave,
+                save_warned: false,
+                directory,
+                skills,
+                active_skill: None,
+                store,
+                provider,
+                subagents,
+                version: 0,
+            }),
+            ui: Mutex::new(UiState::default()),
+            approval: Condvar::new(),
+        })
+    }
+
+    fn bump(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.version += 1;
+        }
+    }
+}
+
+/// Starts the server and blocks until the process is stopped.
+pub fn run(
+    config: Config,
+    directory: PathBuf,
+    resume: Option<Option<String>>,
+    port: u16,
+) -> Result<i32> {
+    let shared = Arc::new(Shared::new(config, directory, resume)?);
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
+    let address = listener.local_addr()?;
+    let token = random_token();
+    println!(
+        "harnais web: http://127.0.0.1:{}/?token={token}",
+        address.port()
+    );
+    println!("loopback only · Ctrl+C stops the server");
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            continue;
+        };
+        let shared = shared.clone();
+        let token = token.clone();
+        thread::spawn(move || handle(stream, shared, token));
+    }
+    Ok(0)
+}
+
+fn random_token() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    nanos.hash(&mut hasher);
+    std::process::id().hash(&mut hasher);
+    format!("{:016x}{:016x}", hasher.finish(), nanos as u64)
+}
+
+fn token_ok(expected: &str, given: &str) -> bool {
+    expected.len() == given.len()
+        && expected
+            .bytes()
+            .zip(given.bytes())
+            .fold(0u8, |acc, (left, right)| acc | (left ^ right))
+            == 0
+}
+
+struct Request {
+    method: String,
+    path: String,
+    query: String,
+    token_header: String,
+    body: String,
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<Request> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let target = parts.next()?.to_owned();
+    let (path, query) = target
+        .split_once('?')
+        .map_or((target.as_str(), ""), |(path, query)| (path, query));
+    let mut length = 0usize;
+    let mut token_header = String::new();
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header).ok()? == 0 {
+            break;
+        }
+        if header.trim().is_empty() {
+            break;
+        }
+        let lowered = header.to_ascii_lowercase();
+        if let Some(value) = lowered.strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap_or(0);
+        }
+        if let Some(value) = lowered.strip_prefix("x-token:") {
+            token_header = value.trim().to_owned();
+        }
+    }
+    if length > 1_000_000 {
+        return None;
+    }
+    let mut body = vec![0u8; length];
+    if length > 0 {
+        reader.read_exact(&mut body).ok()?;
+    }
+    Some(Request {
+        method,
+        path: path.to_owned(),
+        query: query.to_owned(),
+        token_header,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
+}
+
+fn query_param(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == name).then(|| value.to_owned())
+    })
+}
+
+fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.flush();
+}
+
+fn handle(mut stream: TcpStream, shared: Arc<Shared>, token: String) {
+    let Some(request) = read_request(&mut stream) else {
+        respond(&mut stream, 400, "text/plain", "bad request");
+        return;
+    };
+    let given = query_param(&request.query, "token").unwrap_or(request.token_header.clone());
+    if !token_ok(&token, &given) {
+        respond(&mut stream, 401, "text/plain", "missing or wrong token");
+        return;
+    }
+    let body: Value = serde_json::from_str(&request.body).unwrap_or(Value::Null);
+    let (status, content_type, payload) = route(&shared, &request.method, &request.path, &body);
+    respond(&mut stream, status, content_type, &payload);
+}
+
+fn route(
+    shared: &Arc<Shared>,
+    method: &str,
+    path: &str,
+    body: &Value,
+) -> (u16, &'static str, String) {
+    let json_type = "application/json";
+    match (method, path) {
+        ("GET", "/") => (
+            200,
+            "text/html; charset=utf-8",
+            crate::web_assets::PAGE.to_owned(),
+        ),
+        ("GET", "/api/state") => (200, json_type, state_json(shared).to_string()),
+        ("POST", "/api/send") => {
+            let text = body["text"].as_str().unwrap_or_default().trim().to_owned();
+            if text.is_empty() {
+                return (
+                    400,
+                    json_type,
+                    json!({"error": "empty message"}).to_string(),
+                );
+            }
+            enqueue(shared, text);
+            (200, json_type, state_json(shared).to_string())
+        }
+        ("POST", "/api/queue") => {
+            let op = body["op"].as_str().unwrap_or_default();
+            let id = body["id"].as_u64().unwrap_or(0);
+            let ok = match op {
+                "edit" => {
+                    let text = body["text"].as_str().unwrap_or_default().trim().to_owned();
+                    if text.is_empty() {
+                        false
+                    } else {
+                        let mut inner = shared.inner.lock().unwrap();
+                        let changed = inner.queue.edit(id, text);
+                        inner.version += 1;
+                        changed
+                    }
+                }
+                "delete" => {
+                    let mut inner = shared.inner.lock().unwrap();
+                    let changed = inner.queue.delete(id);
+                    inner.version += 1;
+                    changed
+                }
+                "move" => {
+                    let delta = body["delta"].as_i64().unwrap_or(0) as isize;
+                    let mut inner = shared.inner.lock().unwrap();
+                    let changed = inner.queue.move_item(id, delta);
+                    inner.version += 1;
+                    changed
+                }
+                _ => false,
+            };
+            if ok {
+                (200, json_type, state_json(shared).to_string())
+            } else {
+                (
+                    400,
+                    json_type,
+                    json!({"error": "queue change refused"}).to_string(),
+                )
+            }
+        }
+        ("POST", "/api/approve") => {
+            let allow = body["allow"].as_bool().unwrap_or(false);
+            {
+                let mut ui = shared.ui.lock().unwrap();
+                ui.answer = Some(allow);
+                ui.approval = None;
+            }
+            shared.approval.notify_all();
+            shared.bump();
+            (200, json_type, state_json(shared).to_string())
+        }
+        ("POST", "/api/interrupt") => {
+            agent::request_interrupt();
+            {
+                let mut ui = shared.ui.lock().unwrap();
+                if ui.approval.is_some() {
+                    ui.answer = Some(false);
+                    ui.approval = None;
+                }
+            }
+            shared.approval.notify_all();
+            shared.bump();
+            (200, json_type, state_json(shared).to_string())
+        }
+        ("POST", "/api/theme") => {
+            let name = body["name"].as_str().unwrap_or_default();
+            let Some(selected) = theme::set(name) else {
+                return (
+                    400,
+                    json_type,
+                    json!({ "error": "unknown theme" }).to_string(),
+                );
+            };
+            {
+                let mut inner = shared.inner.lock().unwrap();
+                let directory = inner.directory.clone();
+                let saved = inner.config.save_theme(selected.slug, &directory);
+                inner.notice.push(match saved {
+                    Ok(()) => format!("theme: {} (saved)", selected.label),
+                    Err(error) => {
+                        format!("theme: {} (this session only: {error:#})", selected.label)
+                    }
+                });
+                inner.version += 1;
+            }
+            (200, json_type, state_json(shared).to_string())
+        }
+        ("POST", "/api/save") => {
+            {
+                let mut inner = shared.inner.lock().unwrap();
+                let settings =
+                    ops::session_settings(&inner.config, &ops::current_cwd(&inner.directory));
+                let result = inner
+                    .store
+                    .save(&inner.messages, crate::sessions::CURRENT, &settings);
+                inner.notice.push(match result {
+                    Ok(path) => format!("saved: {}", path.display()),
+                    Err(error) => format!("cannot save: {error:#}"),
+                });
+                inner.version += 1;
+            }
+            (200, json_type, state_json(shared).to_string())
+        }
+        ("GET", "/api/skills") => (200, json_type, skills_json(shared).to_string()),
+        ("POST", "/api/skills/scan") => {
+            let name = body["name"].as_str().unwrap_or_default();
+            match scan_named(shared, name) {
+                Some(report) => (200, json_type, report_json(&report).to_string()),
+                None => (
+                    404,
+                    json_type,
+                    json!({"error": "no such skill"}).to_string(),
+                ),
+            }
+        }
+        ("POST", "/api/skills/install") => {
+            let name = body["name"].as_str().unwrap_or_default();
+            let force = body["force"].as_bool().unwrap_or(false);
+            let root = {
+                let inner = shared.inner.lock().unwrap();
+                skills::project_root(&inner.directory)
+            };
+            match skills::install_catalog(name, &root, force) {
+                Ok((path, report)) => {
+                    {
+                        let mut inner = shared.inner.lock().unwrap();
+                        inner.skills = SkillStore::discover(&inner.directory);
+                        inner
+                            .notice
+                            .push(format!("installed skill: {}", path.display()));
+                        inner.version += 1;
+                    }
+                    (
+                        200,
+                        json_type,
+                        json!({
+                            "ok": true,
+                            "path": path.display().to_string(),
+                            "scan": report_json(&report),
+                            "state": state_json(shared),
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(error) => (
+                    400,
+                    json_type,
+                    json!({"error": format!("{error:#}")}).to_string(),
+                ),
+            }
+        }
+        ("POST", "/api/skills/remove") => {
+            let name = body["name"].as_str().unwrap_or_default();
+            let removed = {
+                let mut inner = shared.inner.lock().unwrap();
+                match inner.skills.remove(name) {
+                    Ok(path) => {
+                        if inner
+                            .active_skill
+                            .as_ref()
+                            .is_some_and(|skill| skill.name == name)
+                        {
+                            inner.active_skill = None;
+                        }
+                        inner
+                            .notice
+                            .push(format!("removed skill: {}", path.display()));
+                        inner.version += 1;
+                        Ok(())
+                    }
+                    Err(error) => Err(format!("{error:#}")),
+                }
+            };
+            match removed {
+                Ok(()) => (200, json_type, state_json(shared).to_string()),
+                Err(error) => (400, json_type, json!({ "error": error }).to_string()),
+            }
+        }
+        ("POST", "/api/skill") => {
+            let name = body["name"].as_str().unwrap_or_default();
+            let activated = {
+                let mut inner = shared.inner.lock().unwrap();
+                if name == "off" {
+                    inner.active_skill = None;
+                    inner.notice.push("skill: off".to_owned());
+                    true
+                } else if let Some(skill) = inner.skills.get(name).cloned() {
+                    inner.notice.push(format!("skill: {}", skill.name));
+                    inner.active_skill = Some(skill);
+                    true
+                } else {
+                    false
+                }
+            };
+            if !activated {
+                return (
+                    404,
+                    json_type,
+                    json!({ "error": "no such skill" }).to_string(),
+                );
+            }
+            shared.bump();
+            (200, json_type, state_json(shared).to_string())
+        }
+        _ => (404, "text/plain", "not found".to_owned()),
+    }
+}
+
+fn enqueue(shared: &Arc<Shared>, text: String) {
+    let start = {
+        let mut inner = shared.inner.lock().unwrap();
+        inner.queue.push(text);
+        inner.version += 1;
+        if inner.busy {
+            false
+        } else {
+            inner.busy = true;
+            true
+        }
+    };
+    if start {
+        spawn_worker(shared.clone());
+    }
+}
+
+fn spawn_worker(shared: Arc<Shared>) {
+    thread::spawn(move || loop {
+        let text = {
+            let mut inner = shared.inner.lock().unwrap();
+            match inner.queue.pop() {
+                Some(item) => {
+                    inner.current = Some(item.text.clone());
+                    inner.version += 1;
+                    Some(item.text)
+                }
+                None => {
+                    inner.busy = false;
+                    inner.current = None;
+                    inner.version += 1;
+                    return;
+                }
+            }
+        };
+        let Some(text) = text else {
+            return;
+        };
+        run_turn(&shared, &text);
+    });
+}
+
+fn run_turn(shared: &Arc<Shared>, text: &str) {
+    let (mut messages, provider, config, subagents, skill) = {
+        let inner = shared.inner.lock().unwrap();
+        (
+            inner.messages.clone(),
+            inner.provider.clone(),
+            inner.config.clone(),
+            inner.subagents.clone(),
+            inner.active_skill.clone(),
+        )
+    };
+    {
+        let mut ui = shared.ui.lock().unwrap();
+        *ui = UiState::default();
+    }
+    let mut ui = WebUi {
+        shared: shared.clone(),
+    };
+    let reply = agent::chat_with_skill_ui(
+        &mut messages,
+        Some(text),
+        &provider,
+        &config,
+        &subagents,
+        skill.as_ref(),
+        &mut ui,
+    );
+    let mut inner = shared.inner.lock().unwrap();
+    inner.messages = messages;
+    inner.current = None;
+    if let Some(note) = reply {
+        inner.notice.push(note.to_owned());
+    }
+    autosave(&mut inner);
+    inner.version += 1;
+}
+
+fn autosave(inner: &mut Inner) {
+    let settings = ops::session_settings(&inner.config, &ops::current_cwd(&inner.directory));
+    if let Err(error) = ops::autosave(
+        &inner.store,
+        &inner.messages,
+        &settings,
+        &mut inner.autosave,
+    ) {
+        if !inner.save_warned {
+            inner
+                .notice
+                .push(format!("session persistence unavailable: {error:#}"));
+            inner.save_warned = true;
+        }
+    }
+}
+
+struct WebUi {
+    shared: Arc<Shared>,
+}
+
+impl TurnUi for WebUi {
+    fn begin(&mut self) {
+        if let Ok(mut ui) = self.shared.ui.lock() {
+            ui.stream.clear();
+            ui.reasoning.clear();
+            ui.status = "streaming".to_owned();
+        }
+        self.shared.bump();
+    }
+
+    fn stream(&mut self, event: StreamEvent<'_>, _started: std::time::Instant) {
+        if let Ok(mut ui) = self.shared.ui.lock() {
+            match event {
+                StreamEvent::Content(text) => ui.stream.push_str(text),
+                StreamEvent::Reasoning(text) => ui.reasoning.push_str(text),
+            }
+        }
+        self.shared.bump();
+    }
+
+    fn finish(&mut self) {
+        if let Ok(mut ui) = self.shared.ui.lock() {
+            ui.status.clear();
+        }
+        self.shared.bump();
+    }
+
+    fn tool(&mut self, command: &str, output: &str) {
+        if let Ok(mut ui) = self.shared.ui.lock() {
+            ui.tools.push(ToolCard {
+                command: command.to_owned(),
+                output: output.to_owned(),
+            });
+        }
+        if let Ok(mut inner) = self.shared.inner.lock() {
+            inner.activity.push(format!(
+                "$ {}",
+                command
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+            ));
+            if inner.activity.len() > 12 {
+                inner.activity.remove(0);
+            }
+        }
+        self.shared.bump();
+    }
+
+    fn reasoning_note(&mut self, text: &str, _started: std::time::Instant) {
+        if let Ok(mut ui) = self.shared.ui.lock() {
+            ui.reasoning = text.trim().to_owned();
+        }
+        self.shared.bump();
+    }
+
+    fn error(&mut self, text: &str) {
+        if let Ok(mut inner) = self.shared.inner.lock() {
+            inner.notice.push(text.to_owned());
+            if inner.notice.len() > 8 {
+                inner.notice.remove(0);
+            }
+        }
+        self.shared.bump();
+    }
+
+    fn confirm(&mut self, command: &str) -> Confirmation {
+        {
+            let Ok(mut ui) = self.shared.ui.lock() else {
+                return Confirmation::No;
+            };
+            ui.approval = Some(command.to_owned());
+            ui.answer = None;
+        }
+        self.shared.bump();
+        let Ok(mut ui) = self.shared.ui.lock() else {
+            return Confirmation::No;
+        };
+        while ui.approval.is_some() {
+            match self.shared.approval.wait(ui) {
+                Ok(guard) => ui = guard,
+                Err(_) => return Confirmation::No,
+            }
+        }
+        match ui.answer.take() {
+            Some(true) => Confirmation::Yes,
+            Some(false) => Confirmation::No,
+            None => Confirmation::Interrupted,
+        }
+    }
+}
+
+fn state_json(shared: &Arc<Shared>) -> Value {
+    let (inner_part, meta) = {
+        let Ok(inner) = shared.inner.lock() else {
+            return json!({"error": "state unavailable"});
+        };
+        let usage = inner.provider.usage();
+        let messages: Vec<Value> = inner
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::User { content } => Some(json!({"role": "user", "text": content})),
+                Message::Assistant { content, .. } => content
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .map(|text| json!({"role": "assistant", "text": text})),
+                Message::Tool { content, .. } => Some(json!({"role": "tool", "text": content})),
+                Message::System { .. } => None,
+            })
+            .collect();
+        (
+            json!({ "version": inner.version, "busy": inner.busy, "current": inner.current.clone(), "messages": messages, "queue": inner.queue.json(), "activity": inner.activity.clone(), "notice": inner.notice.clone(), }),
+            json!({
+                "model": inner.config.model.clone(),
+                "cwd": ops::current_cwd(&inner.directory).display().to_string(),
+                "theme": theme::current().slug,
+                "thinking": inner.config.thinking_level.clone().unwrap_or_else(|| "off".to_owned()),
+                "permissions": inner.config.permissions.as_str(),
+                "skills": inner.skills.names(),
+                "active_skill": inner.active_skill.as_ref().map(|skill| skill.name.clone()),
+                "tokens": {
+                    "prompt": usage.prompt_tokens,
+                    "completion": usage.completion_tokens,
+                    "total": usage.total_tokens,
+                },
+            }),
+        )
+    };
+    let ui_part = {
+        let Ok(ui) = shared.ui.lock() else {
+            return json!({"error": "state unavailable"});
+        };
+        json!({
+            "stream": ui.stream,
+            "reasoning": ui.reasoning,
+            "status": ui.status,
+            "approval": ui.approval,
+            "tools": ui.tools.iter().map(|tool| json!({
+                "command": tool.command,
+                "output": tool.output,
+            })).collect::<Vec<_>>(),
+        })
+    };
+    let mut state = inner_part;
+    if let (Some(state), Some(ui)) = (state.as_object_mut(), ui_part.as_object()) {
+        for (key, value) in ui {
+            state.insert(key.clone(), value.clone());
+        }
+        state.insert("meta".to_owned(), meta);
+    }
+    state
+}
+
+fn scan_named(shared: &Arc<Shared>, name: &str) -> Option<skills::ScanReport> {
+    let inner = shared.inner.lock().ok()?;
+    if let Some(skill) = inner.skills.get(name) {
+        return Some(skills::scan(skill));
+    }
+    let entry = skills::catalog_entry(name)?;
+    Some(skills::scan(&skills::from_catalog(&entry)))
+}
+
+fn report_json(report: &skills::ScanReport) -> Value {
+    json!({
+        "verdict": report.verdict.as_str(),
+        "findings": report.findings.iter().map(|finding| json!({
+            "severity": finding.severity.as_str(),
+            "rule": finding.rule,
+            "detail": finding.detail,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn skills_json(shared: &Arc<Shared>) -> Value {
+    let Ok(inner) = shared.inner.lock() else {
+        return json!({"error": "skills unavailable"});
+    };
+    let installed: Vec<Value> = inner
+        .skills
+        .list()
+        .iter()
+        .map(|skill| {
+            json!({
+                "name": skill.name,
+                "description": skill.description,
+                "tools": skill.tools_label(),
+                "allow": skill.allow_label(),
+                "scan": report_json(&skills::scan(skill)),
+            })
+        })
+        .collect();
+    let catalog: Vec<Value> = skills::catalog()
+        .iter()
+        .map(|entry| {
+            let skill = skills::from_catalog(entry);
+            json!({
+                "name": entry.name,
+                "description": entry.description,
+                "tools": skill.tools_label(),
+                "installed": inner.skills.get(entry.name).is_some(),
+                "scan": report_json(&skills::scan(&skill)),
+            })
+        })
+        .collect();
+    json!({
+        "installed": installed,
+        "catalog": catalog,
+        "active": inner.active_skill.as_ref().map(|skill| skill.name.clone()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_edits_deletes_and_moves_in_place() {
+        let mut queue = Queue::default();
+        let first = queue.push("first".to_owned());
+        let second = queue.push("second".to_owned());
+        assert_eq!(queue.items.len(), 2);
+
+        assert!(queue.edit(first, "first edited".to_owned()));
+        assert_eq!(queue.items[0].text, "first edited");
+        assert!(!queue.edit(999, "nope".to_owned()));
+
+        assert!(queue.move_item(second, -1));
+        assert_eq!(queue.items[0].id, second);
+        assert!(!queue.move_item(second, -1), "cannot move past the front");
+
+        assert!(queue.delete(first));
+        assert!(!queue.delete(first));
+        assert_eq!(queue.pop().map(|item| item.text), Some("second".to_owned()));
+        assert!(queue.items.is_empty());
+    }
+
+    #[test]
+    fn tokens_must_match_exactly() {
+        assert!(token_ok("abc123", "abc123"));
+        assert!(!token_ok("abc123", "abc124"));
+        assert!(!token_ok("abc123", "abc12"));
+        assert!(!token_ok("abc123", ""));
+    }
+
+    #[test]
+    fn query_parameters_are_read_by_name() {
+        assert_eq!(
+            query_param("token=deadbeef&x=1", "token"),
+            Some("deadbeef".to_owned())
+        );
+        assert_eq!(query_param("x=1", "token"), None);
+    }
+}

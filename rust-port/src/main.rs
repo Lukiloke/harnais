@@ -18,6 +18,8 @@ mod theme;
 mod tools;
 mod tui;
 mod ui;
+mod web;
+mod web_assets;
 mod width;
 
 use anyhow::{Context, Result};
@@ -74,6 +76,22 @@ fn run() -> Result<i32> {
     } else if args.iter().any(|arg| arg == "--model") {
         return usage_error(MODEL_USAGE);
     }
+    if args.iter().any(|arg| arg == "--web") {
+        args.retain(|arg| arg != "--web");
+        let port = match take_option(&mut args, "--web-port") {
+            Some(value) => match value.parse::<u16>() {
+                Ok(port) => port,
+                Err(_) => return usage_error(WEB_USAGE),
+            },
+            None => web::DEFAULT_PORT,
+        };
+        let resume = if args.iter().any(|arg| arg == "--resume") {
+            Some(take_option(&mut args, "--resume"))
+        } else {
+            None
+        };
+        return web::run(config, directory, resume, port);
+    }
     if headless {
         let yes = args.iter().any(|arg| arg == "--yes");
         args.retain(|arg| arg != "--headless" && arg != "--yes");
@@ -101,7 +119,8 @@ fn run() -> Result<i32> {
 
 const HEADLESS_USAGE: &str =
     "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
-const USAGE: &str = "usage: harnais [--resume [name]] [--model name] [--no-instructions] [--classic]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+const WEB_USAGE: &str = "usage: harnais --web [--web-port N] [--resume [name]] [--model name]";
+const USAGE: &str = "usage: harnais [--resume [name]] [--model name] [--no-instructions] [--classic]\n       harnais --web [--web-port N] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
 
 fn version_requested(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--headless")
