@@ -2030,6 +2030,53 @@ impl App {
                     Err(error) => self.screen.error(format!("cannot import skill: {error:#}")),
                 }
             }
+            Some("marketplace") | Some("catalog") => {
+                self.screen.note(crate::skills::catalog_lines().join("\n"));
+                self.screen.note("install one with /skills install <name>");
+            }
+            Some(argument) if argument.starts_with("scan ") => {
+                let name = argument.trim_start_matches("scan ").trim();
+                match self.skills.get(name) {
+                    Some(skill) => self
+                        .screen
+                        .note(crate::skills::report_lines(&crate::skills::scan(skill)).join("\n")),
+                    None => self.screen.note(format!("no skill named '{name}'")),
+                }
+            }
+            Some(argument) if argument.starts_with("install ") => {
+                let name = argument.trim_start_matches("install ").trim();
+                let Some(entry) = crate::skills::catalog_entry(name) else {
+                    self.screen
+                        .note(format!("no marketplace skill named '{name}'"));
+                    return;
+                };
+                let report = crate::skills::scan(&crate::skills::from_catalog(&entry));
+                self.screen
+                    .note(crate::skills::report_lines(&report).join("\n"));
+                if report.is_dangerous()
+                    && self.screen.confirm_modal(&format!(
+                        "install '{}' despite the dangerous scan?",
+                        entry.name
+                    )) != Confirmation::Yes
+                {
+                    return;
+                }
+                let root = crate::skills::project_root(&self.directory);
+                match crate::skills::install_catalog(name, &root, true) {
+                    Ok((path, _)) => {
+                        self.skills = SkillStore::discover(&self.directory);
+                        self.screen.note(format!(
+                            "installed skill: {} ({}) — review it with /skills show {}",
+                            entry.name,
+                            path.display(),
+                            entry.name
+                        ));
+                    }
+                    Err(error) => self
+                        .screen
+                        .error(format!("cannot install skill: {error:#}")),
+                }
+            }
             Some(_) => self.screen.note(SKILLS_USAGE),
         }
         self.screen.meta.skills = self.skills.names();

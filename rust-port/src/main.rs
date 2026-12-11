@@ -993,6 +993,52 @@ fn handle_skills(
                 Err(error) => println!("\x1b[31mcannot import skill: {error:#}\x1b[0m"),
             }
         }
+        "marketplace" | "catalog" => {
+            for line in skills::catalog_lines() {
+                println!("{DIM}{line}\x1b[0m");
+            }
+            println!("{DIM}install one with /skills install <name>\x1b[0m");
+        }
+        "scan" => match store.get(rest) {
+            Some(skill) => {
+                for line in skills::report_lines(&skills::scan(skill)) {
+                    println!("{DIM}{line}\x1b[0m");
+                }
+            }
+            None => println!("{DIM}no skill named '{rest}'\x1b[0m"),
+        },
+        "install" => {
+            let Some(entry) = skills::catalog_entry(rest) else {
+                println!("{DIM}no marketplace skill named '{rest}'\x1b[0m");
+                return;
+            };
+            let report = skills::scan(&skills::from_catalog(&entry));
+            for line in skills::report_lines(&report) {
+                println!("{DIM}{line}\x1b[0m");
+            }
+            if report.is_dangerous()
+                && !confirm(&format!(
+                    "install '{}' despite the dangerous scan?",
+                    entry.name
+                ))
+            {
+                return;
+            }
+            let root = skills::project_root(directory);
+            match skills::install_catalog(rest, &root, true) {
+                Ok((path, _)) => {
+                    *store = SkillStore::discover(directory);
+                    *active = None;
+                    println!(
+                        "{DIM}installed skill: {} ({}) — review it with /skills show {}\x1b[0m",
+                        entry.name,
+                        path.display(),
+                        entry.name
+                    );
+                }
+                Err(error) => println!("\x1b[31mcannot install skill: {error:#}\x1b[0m"),
+            }
+        }
         _ => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
     }
     let _ = cwd;
