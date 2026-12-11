@@ -565,6 +565,19 @@ pub fn tool_schemas() -> Vec<Value> {
     tool_schemas_for(None)
 }
 
+/// Names of the built-in tools, in schema order. A skill's `tools:` list and
+/// its validation both use this list, so a typo cannot hide every schema.
+pub const TOOL_NAMES: &[&str] = &[
+    "bash",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "glob",
+    "grep",
+    "spawn_subagent",
+    "subagent_status",
+];
+
 /// Tool schemas offered to the model, optionally narrowed by a skill's
 /// `tools:` list. Passing `None` keeps the full built-in set.
 pub fn tool_schemas_for(allowed: Option<&[String]>) -> Vec<Value> {
@@ -838,6 +851,21 @@ mod tests {
                 name: "bash".into(),
                 args: "{}".into()
             }
+        );
+    }
+
+    #[test]
+    fn the_tool_name_list_matches_the_offered_schemas() {
+        let names: Vec<String> = tool_schemas()
+            .iter()
+            .filter_map(|schema| schema["function"]["name"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(
+            names,
+            TOOL_NAMES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
         );
     }
 

@@ -249,6 +249,7 @@ pub fn parse_skill(text: &str, path: &Path) -> Result<Skill> {
         .get("tools")
         .map(|value| parse_list(value))
         .filter(|tools| !tools.is_empty());
+    validate_tools(tools.as_deref(), path)?;
     let allow = fields
         .get("allow")
         .map(|value| parse_list(value))
@@ -270,6 +271,25 @@ pub fn parse_skill(text: &str, path: &Path) -> Result<Skill> {
         prompt,
         path: path.to_path_buf(),
     })
+}
+
+/// Rejects a `tools:` entry that names a tool this binary does not offer.
+/// Without this check a typo made the skill silently see no tool at all.
+fn validate_tools(tools: Option<&[String]>, path: &Path) -> Result<()> {
+    let Some(tools) = tools else {
+        return Ok(());
+    };
+    for tool in tools {
+        if !crate::provider::TOOL_NAMES.contains(&tool.as_str()) {
+            bail!(
+                "{}: unknown tool '{}' (known: {})",
+                path.display(),
+                tool,
+                crate::provider::TOOL_NAMES.join(", ")
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Trims a quoted scalar.
@@ -386,10 +406,12 @@ pub fn read_import(path: &Path) -> Result<Skill> {
                 .with_context(|| format!("unknown permission mode '{mode}'"))?,
         ),
     };
+    let tools = file.tools.filter(|tools| !tools.is_empty());
+    validate_tools(tools.as_deref(), path)?;
     Ok(Skill {
         name,
         description: file.description,
-        tools: file.tools.filter(|tools| !tools.is_empty()),
+        tools,
         allow: file.allow,
         permissions,
         prompt: file.prompt,
