@@ -167,7 +167,6 @@ fn complete_command(before_cursor: &str) -> Completion {
     for prefix in [
         "/session export ",
         "/session import ",
-        "/skills export ",
         "/skills import ",
         "/export ",
         "/import ",
@@ -192,6 +191,18 @@ fn complete_command(before_cursor: &str) -> Completion {
             (arg, subcommands(SESSION_SUBCOMMANDS))
         } else if before_cursor.starts_with("/session") {
             return command_completion(before_cursor);
+        } else if let Some(arg) = [
+            "/skills show ",
+            "/skills rm ",
+            "/skills scan ",
+            "/skills export ",
+        ]
+        .iter()
+        .find_map(|prefix| before_cursor.strip_prefix(prefix))
+        {
+            // These subcommands take a local skill name; completing paths
+            // there used to offer files that cannot be installed.
+            (arg, skill_names())
         } else if let Some(arg) = before_cursor.strip_prefix("/skills ") {
             (arg, subcommands(SKILLS_SUBCOMMANDS))
         } else if let Some(arg) = before_cursor.strip_prefix("/skill ") {
@@ -697,6 +708,23 @@ mod tests {
         assert_eq!(complete_line("/sa").candidates, vec!["/save"]);
         assert_eq!(complete_line("/session ren").candidates, vec!["rename"]);
         assert_eq!(complete_line("/skills sc").candidates, vec!["scan"]);
+    }
+
+    #[test]
+    fn completion_offers_skill_names_for_show_rm_scan_and_export() {
+        let previous = skill_names();
+        set_skill_names(vec!["alpha".to_owned(), "beta".to_owned()]);
+        assert_eq!(complete_line("/skills show al").candidates, vec!["alpha"]);
+        assert_eq!(
+            complete_line("/skills rm ").candidates,
+            vec!["alpha", "beta"]
+        );
+        assert_eq!(complete_line("/skills scan be").candidates, vec!["beta"]);
+        assert_eq!(
+            complete_line("/skills export ").candidates,
+            vec!["alpha", "beta"]
+        );
+        set_skill_names(previous);
     }
 
     #[test]
