@@ -12,12 +12,15 @@ builds from.
 ## Features
 
 - Interactive TUI: streaming Markdown, compact tool panels, anchored status bar
-- Shell tool (`bash`) with three permission modes
-- Background subagents (`spawn_subagent` / `subagent_status`) with their own policy
+- Three visual themes (`orbit`, `atelier`, `flux`) switched with `/theme`
+- Shell tool (`bash`), native file tools and three permission modes
+- User skills (`SKILL.md`) with their own tool list, command patterns and import/export
+- Background subagents with their own policy, result lookup and cancellation
 - Progress-aware tool budget with repetition detection and a closing summary
-- Sessions: autosave, named saves, resume, export/import, working directory restored
+- Sessions: autosave, named saves, resume, rename, prune, export/import
+- `AGENTS.md`/`CLAUDE.md` instructions, `/model`, `/cost`, `/compact`
 - Headless mode for one-shot tasks with an optional context file
-- Tab completion for commands, their arguments and file paths
+- Tab completion for commands, arguments, skills and paths; live `/` menu
 
 ## Quick start
 
@@ -27,6 +30,8 @@ cargo build --release --manifest-path rust-port/Cargo.toml
 cp config.example.json config.json          # base_url, model, permissions
 echo 'HARNESS_API_KEY=sk-...' >> .env       # or put api_key in config.json
 ./rust-port/target/release/harnais          # interactive
+./rust-port/target/release/harnais --resume # reopen a session
+./rust-port/target/release/harnais --model gpt-5 --no-instructions
 ```
 
 `config.json` and `.env` are searched in the current directory, then next to
@@ -45,6 +50,11 @@ Usage errors (missing task, bad `--permissions` value, unreadable `--context`
 file) exit 2; a provider failure exits 1. Text after `--headless` is the task,
 so a literal `--help` there is task text, not a help request.
 
+## Project instructions
+
+`AGENTS.md` and `CLAUDE.md` in the working directory are added to the system
+prompt, capped at 50 KiB each. `--no-instructions` disables this for a run.
+
 ## Configuration
 
 `config.json` (required, Git-ignored):
@@ -53,6 +63,7 @@ so a literal `--help` there is task text, not a help request.
 |-------------|---------|---------|
 | `base_url` | — | API base, e.g. `https://api.openai.com/v1` (not `/chat/completions`) |
 | `model` | — | model name sent with every request |
+| `theme` | `orbit` | `orbit`, `atelier` or `flux`; `/theme` persists the choice |
 | `api_key` | — | optional; `HARNESS_API_KEY` wins over it |
 | `thinking_arg` | `reasoning_effort` | request field used for the thinking level |
 | `thinking_level` | none | `off`/`low`/`medium`/`high`; absent or empty sends no field |
@@ -81,16 +92,43 @@ model.
 
 ## Slash commands
 
-`/help` · `/exit` · `/clear` · `/continue` · `/think <off|low|medium|high>` ·
-`/permissions <allow|excluded|override>` · `/subagents [perm <mode>]` ·
-`/save [name]` · `/resume [name]` · `/sessions` ·
-`/session resume [name]|export <file>|import <file>` · `/export <file>` ·
-`/import <file>`
+`/help` · `/exit` · `/clear` · `/continue` · `/model <name>` ·
+`/theme [orbit|atelier|flux]` · `/cost` ·
+`/compact` · `/think <off|low|medium|high>` ·
+`/permissions <allow|excluded|override>` ·
+`/subagents [perm <mode>|result <id>|cancel <id>]` ·
+`/skills [show|rm|export|import]` · `/skill <name> [args]` ·
+`/save [name]` · `/resume [name]` · `/sessions [rm <n>]` ·
+`/session resume [name]|export <file>|import <file>|rename <name>` ·
+`/export <file>` · `/import <file>`
 
-`Tab` completes commands, their arguments and paths (the first Tab lists every
-match). `↑`/`↓` walk the history. `Ctrl+C` clears a typed line, and on an empty
-line exits; during a turn it kills the running command, drops the messages that
-turn added, prints `· interrupted, removed from context`, and keeps the REPL.
+`Tab` completes commands, their arguments, skill names and paths (the first Tab
+lists every match) in both the full-screen shell and `--classic`. `↑`/`↓` walk
+the history. `Ctrl+C` clears a typed line, and on an empty line exits; during a
+turn it kills the running command, drops the messages that turn added, prints
+`· interrupted, removed from context`, and keeps the REPL.
+
+## Skills
+
+A skill is `.harnais/skills/<name>/SKILL.md` in the project (or
+`~/.harnais/skills/` for all projects):
+
+```markdown
+---
+name: review-rust
+description: Review a Rust diff for correctness bugs.
+tools: [bash, read_file]
+allow: ["git diff*", "cargo *"]
+permissions: excluded
+---
+You are a strict Rust reviewer...
+```
+
+`/skills` lists installed skills, `/skills show <name>` prints the prompt,
+`/skill <name>` activates one and `/skill off` clears it. `tools` filters the
+schemas sent to the model; `allow` and `permissions` can only narrow the global
+policy. `/skills export|import` moves versioned JSON files, and an import shows
+the prompt before it can be used.
 
 ## Sessions
 
@@ -103,20 +141,36 @@ started with). Loading replaces the stored system prompt and repairs an
 incomplete tool-call tail, so a session cut mid-call is still sendable. Writes go
 through a unique same-directory temp file and an atomic rename.
 
-## Terminal behaviour
+## Full-screen interface
 
-Answers stream as ANSI Markdown (about 15 frames per second) and are reprinted
-once as final Markdown when the turn ends. Tool calls appear as
-`⚙ shell` panels with at most six output lines. Reasoning is shown in grey
-before the answer. A live frame that would outgrow the screen is dropped and the
-whole answer is printed once at the end, which keeps scrolling from corrupting
-the cursor.
+On a terminal, the binary opens a full-screen shell (`src/tui.rs`) instead of
+writing into the scrollback. The layout has three panes:
 
-The status bar (`model · directory · thinking · perm`) is pinned to the bottom
-row, with the two rows above it left blank and a DECSTBM scroll region keeping
-all output above them. Growing the window erases the row the bar used to occupy
-instead of leaving a white band in the middle; shrinking it below the minimum
-only releases the region, so the bar comes back when the window grows again.
+- **Harnais rail**: theme label and tagline, saved sessions, context (model,
+  working directory, active skill, thinking level) and the skills found in the
+  project and user directories.
+- **Transcript**: the conversation, streamed answer text, reasoning notes and
+  one card per tool call showing the command and its output. Use the mouse wheel
+  or `PgUp`/`PgDn` to scroll, `↑`/`↓` for history, `Ctrl+End` to jump to the
+  newest line.
+- **Activity**: recent tool calls, subagent state, the permission mode and token
+  counts.
+
+Under the panes are the input line, a hint or live slash-command menu, and the
+status bar (`theme · model · directory · thinking · permissions · state`).
+Answers are shown as plain text in this shell; Markdown rendering belongs to
+`--classic`. `/theme orbit|atelier|flux`
+recolors every pane live and saves the choice to `config.json`. The three themes
+are Orbit (dark blue cockpit), Atelier (warm paper) and Flux (green terminal).
+`Ctrl+C` clears the typed line, or interrupts the running turn; `Ctrl+Q`,
+`Ctrl+D` and `/exit` restore the terminal.
+
+Pipes and tests use the previous scrollback REPL, and `--classic` selects it on
+a terminal too. That mode streams ANSI Markdown (about 15 frames per second) and
+reprints the answer once when the turn ends, shows tool calls as `⚙ shell`
+panels with at most six output lines, and keeps the status bar pinned to the
+bottom row with a DECSTBM scroll region. It also reconciles a window resize at
+the next prompt, while the full-screen shell redraws on the resize event.
 
 ## Subagents
 
@@ -152,10 +206,14 @@ rust-port/
     tools.rs         shell execution and permission modes
     guard.rs         repetition detection and round limits
     subagents.rs     worker threads, status and approval handoff
-    sessions.rs      atomic session files, sanitising, export/import
-    render.rs        ANSI Markdown, live answer, tool panels
-    statusbar.rs     reserved scroll region and bottom bar
-    ui.rs            rustyline input, history and completion
+    skills.rs        SKILL.md parsing, discovery, import/export
+    sessions.rs      atomic session files, sanitising, export/import, pruning
+    tui.rs           full-screen shell: rail, transcript, activity, prompt
+    ops.rs           command logic shared by both interfaces
+    theme.rs         orbit/atelier/flux palettes and labels
+    render.rs        ANSI Markdown, live answer, tool panels (classic mode)
+    statusbar.rs     reserved scroll region and bottom bar (classic mode)
+    ui.rs            rustyline input, history, completion and live hint
     width.rs         display-width accounting
     atomic.rs        durable file replacement
     sync.rs          poison-tolerant locking
@@ -173,17 +231,27 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release
 ```
 
-The tests use local mock HTTP servers, so they need no API key. [`AUDIT.md`](AUDIT.md)
-lists what each review pass actually verified, and
+The tests use local mock HTTP servers, so they need no API key. `src/e2e.rs`
+runs a complete skill + tool + session turn offline, and
+`tests/session_cli.rs` drives the real binary for `--resume`, rename, removal
+and autosave pruning. [`AUDIT.md`](AUDIT.md) lists what each review pass
+actually verified, and
 [`PORTING_REPORT.md`](PORTING_REPORT.md) records the compatibility scope,
 including reference features that were deliberately not ported.
 
 ## Known limits
 
-- The status bar is best-effort on Windows consoles; it needs VT processing,
-  which the binary enables at startup.
-- `rustyline` has no window-resize event, so a resize is reconciled at the next
-  prompt or repaint rather than the instant the window changes.
+- `--classic`: the status bar is best-effort on Windows consoles; it needs VT
+  processing, which the binary enables at startup.
+- `--classic`: `rustyline` has no window-resize event, so a resize is
+  reconciled at the next prompt or repaint rather than when the window changes.
+- The full-screen shell needs a terminal at least wide enough for the rail and
+  the activity pane (60 columns); a narrower window still draws, but the
+  transcript gets very little room.
+- The transcript is plain text: Markdown markers are shown literally, and tool
+  output is capped at 18 lines.
+- A hard kill does not restore the terminal, and Ctrl+C during a turn is noticed
+  only when the provider sends data. Both are on the roadmap in `../FEATURES.md`.
 - Only Windows/MSVC has been built and run here; the Unix process-group and
   file-permission paths are compiled but unverified.
 - Not ported from the Python version: the setup wizard and global

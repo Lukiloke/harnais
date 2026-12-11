@@ -206,6 +206,60 @@ impl SessionStore {
         matches.next().is_none().then_some(path)
     }
 
+    /// Deletes one saved file by its exact filename.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        let path = self.dir.join(name);
+        if path.parent() != Some(self.dir.as_path()) || !path.is_file() {
+            bail!("no saved session named '{name}'");
+        }
+        fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))
+    }
+
+    /// Renames a saved session, refusing to replace another one.
+    pub fn rename(&self, from: &str, to: &str) -> Result<PathBuf> {
+        let source = self.dir.join(from);
+        if !source.is_file() {
+            bail!("no saved session named '{from}'");
+        }
+        let target = self.dir.join(named(to));
+        if target.exists() && target != source {
+            bail!("a saved session named '{}' already exists", named(to));
+        }
+        fs::rename(&source, &target)
+            .with_context(|| format!("cannot rename {}", source.display()))?;
+        Ok(target)
+    }
+
+    /// Removes old timestamped autosaves, keeping the newest `keep`.
+    /// Returns how many files were deleted.
+    pub fn prune_autosaves(&self, keep: usize) -> usize {
+        self.prune_autosaves_except(keep, None)
+    }
+
+    /// Like [`Self::prune_autosaves`], but never deletes `protected`.
+    ///
+    /// The active conversation can be older than `keep` newer autosaves; the
+    /// startup resume path passes its filename so pruning cannot delete the
+    /// session the user just asked to continue.
+    pub fn prune_autosaves_except(&self, keep: usize, protected: Option<&str>) -> usize {
+        let autosaves: Vec<String> = self
+            .list()
+            .into_iter()
+            .map(|(_, name)| name)
+            .filter(|name| name.starts_with(AUTOSAVE_PREFIX))
+            .collect();
+        let mut removed = 0;
+        for (index, name) in autosaves.into_iter().enumerate() {
+            if index < keep || protected == Some(name.as_str()) {
+                continue;
+            }
+            if fs::remove_file(self.dir.join(&name)).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// Saved sessions newest-first: `(modified, filename)`. Tolerates a missing directory.
     pub fn list(&self) -> Vec<(SystemTime, String)> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
@@ -388,6 +442,19 @@ fn validate(raw: &[u8]) -> Result<Value> {
 }
 
 /// Writes an explicit export file (not an autosave slot).
+/// Numbered session list shared by `/sessions`, the resume picker and the rail.
+pub fn numbered(found: &[(SystemTime, String)]) -> Vec<String> {
+    if found.is_empty() {
+        return vec!["no saved sessions".to_owned()];
+    }
+    found
+        .iter()
+        .take(15)
+        .enumerate()
+        .map(|(index, (_, name))| format!("{:>2}. {name}", index + 1))
+        .collect()
+}
+
 pub fn export(messages: &[Message], settings: &SessionSettings, path: &Path) -> Result<()> {
     let payload = SessionFile {
         version: VERSION,
@@ -829,6 +896,82 @@ mod tests {
         );
         assert!(store.find("fix").is_none());
         assert!(store.find("missing").is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn numbered_list_marks_choices_and_handles_an_empty_list() {
+        let found = vec![(SystemTime::now(), "autosave-one.json".to_owned())];
+        assert_eq!(numbered(&found), vec![" 1. autosave-one.json"]);
+        assert_eq!(numbered(&[]), vec!["no saved sessions"]);
+    }
+
+    #[test]
+    fn prunes_old_autosaves_but_keeps_named_sessions() {
+        let (store, dir) = store();
+        for name in [
+            "autosave-1.json",
+            "autosave-2.json",
+            "autosave-3.json",
+            "named.json",
+        ] {
+            store
+                .save(&[Message::user(name)], name, &SessionSettings::default())
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(store.prune_autosaves(2), 1);
+        let names: Vec<String> = store.list().into_iter().map(|(_, name)| name).collect();
+        assert_eq!(
+            names,
+            vec!["named.json", "autosave-3.json", "autosave-2.json"]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pruning_never_deletes_the_protected_active_autosave() {
+        let (store, dir) = store();
+        let active = "autosave-active.json";
+        store
+            .save(
+                &[Message::user("active")],
+                active,
+                &SessionSettings::default(),
+            )
+            .unwrap();
+        // The active conversation is now the oldest of four autosaves. A plain
+        // keep-one prune would delete the file the user just resumed.
+        for name in ["autosave-new-1.json", "autosave-new-2.json"] {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            store
+                .save(&[Message::user(name)], name, &SessionSettings::default())
+                .unwrap();
+        }
+        assert_eq!(store.prune_autosaves_except(1, Some(active)), 1);
+        assert!(dir.join(active).is_file(), "the active session was pruned");
+        assert!(dir.join("autosave-new-2.json").is_file());
+        assert!(!dir.join("autosave-new-1.json").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn renames_and_removes_saved_sessions() {
+        let (store, dir) = store();
+        store
+            .save(
+                &[Message::user("hi")],
+                "old.json",
+                &SessionSettings::default(),
+            )
+            .unwrap();
+        let renamed = store.rename("old.json", "new name").unwrap();
+        assert_eq!(renamed.file_name().unwrap(), "new-name.json");
+        assert!(store.find("old").is_none());
+        assert!(store.find("new-name").is_some());
+        store.remove("new-name.json").unwrap();
+        assert!(store.find("new-name").is_none());
+        assert!(store.remove("missing.json").is_err());
         let _ = fs::remove_dir_all(dir);
     }
 }

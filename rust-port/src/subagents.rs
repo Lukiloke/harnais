@@ -2,7 +2,7 @@ use serde_json::{Map, Value};
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, Sender},
         Arc, Mutex, RwLock,
     },
     thread::JoinHandle,
@@ -50,7 +50,11 @@ pub struct AgentState {
     pub status: AgentStatus,
     pub result: Option<String>,
     pub pending_command: Option<String>,
+    pub cancelled: bool,
 }
+
+/// Keep a run from flooding the machine with workers.
+const MAX_ACTIVE_SUBAGENTS: usize = 4;
 
 struct AgentRecord {
     state: Arc<Mutex<AgentState>>,
@@ -136,6 +140,11 @@ impl SubagentManager {
                 let name = string_arg(args, "name").trim().to_owned();
                 let name = if name.is_empty() { "subagent" } else { &name };
                 let context = string_arg(args, "context").trim().to_owned();
+                if self.active_count() >= MAX_ACTIVE_SUBAGENTS {
+                    return format!(
+                        "(error: {MAX_ACTIVE_SUBAGENTS} subagents are already running; wait for one to finish)"
+                    );
+                }
                 self.note_progress();
                 let id = self.spawn(name, &task, (!context.is_empty()).then_some(context));
                 format!(
@@ -156,6 +165,7 @@ impl SubagentManager {
             status: AgentStatus::Running,
             result: None,
             pending_command: None,
+            cancelled: false,
         }));
         if let Ok(mut agents) = self.inner.agents.lock() {
             agents.push(AgentRecord {
@@ -201,15 +211,78 @@ impl SubagentManager {
                 }
             }
         }
+        self.publish_count();
         id
+    }
+
+    /// Mirrors the live worker count into the status bar. Called when a worker
+    /// starts and when it reaches any terminal state, so `agents: N` cannot
+    /// stay stuck after a subagent finishes while the REPL is idle.
+    pub(crate) fn publish_count(&self) {
+        crate::statusbar::set_agents(self.active_count());
+    }
+
+    fn active_count(&self) -> usize {
+        self.inner
+            .agents
+            .lock()
+            .map(|agents| {
+                agents
+                    .iter()
+                    .filter(|record| {
+                        record.state.lock().is_ok_and(|state| {
+                            matches!(
+                                state.status,
+                                AgentStatus::Running | AgentStatus::Progress | AgentStatus::Waiting
+                            )
+                        })
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Returns the recorded status/result for one worker.
+    pub fn result(&self, id: &str) -> Option<String> {
+        let agents = self.inner.agents.lock().ok()?;
+        let record = agents
+            .iter()
+            .find(|record| record.state.lock().is_ok_and(|state| state.id == id))?;
+        let state = record.state.lock().ok()?;
+        let mut line = format!("[{}] {}: {}", state.id, state.name, state.status.as_str());
+        if let Some(result) = &state.result {
+            line.push_str(&format!("\n{result}"));
+        }
+        Some(line)
+    }
+
+    /// Asks one worker to stop at its next checkpoint.
+    pub fn cancel(&self, id: &str) -> bool {
+        let Ok(agents) = self.inner.agents.lock() else {
+            return false;
+        };
+        for record in agents.iter() {
+            let Ok(mut state) = record.state.lock() else {
+                continue;
+            };
+            if state.id == id {
+                state.cancelled = true;
+                state.pending_command = None;
+                return true;
+            }
+        }
+        false
     }
 
     /// Applies a subagent's permission policy and waits for the main window if approval is needed.
     pub fn run_command(&self, state: &Arc<Mutex<AgentState>>, command: &str) -> String {
-        let mode = state
+        let (mode, cancelled) = state
             .lock()
-            .map(|state| state.mode)
-            .unwrap_or(PermissionMode::Excluded);
+            .map(|state| (state.mode, state.cancelled))
+            .unwrap_or((PermissionMode::Excluded, false));
+        if cancelled {
+            return "(cancelled by user)".to_owned();
+        }
         if approved(mode, command) {
             return run_bash(command).unwrap_or_else(|error| format!("(command error: {error})"));
         }
@@ -260,22 +333,29 @@ impl SubagentManager {
         self.pump_permissions_with(|prompt| session.readline(prompt));
     }
 
+    /// Asks through the caller's own UI instead of stdout and rustyline.
+    /// The full-screen shell passes its approval modal here; without it a
+    /// worker that needs approval would wait forever.
+    pub fn pump_permissions_ui(&self, mut ask: impl FnMut(&str, &str) -> bool) {
+        while let Some(request) = self.next_approval() {
+            let allowed = ask(&request.name, &request.command);
+            let _ = request.answer.send(allowed);
+            let _ = request.agent_id;
+        }
+    }
+
+    fn next_approval(&self) -> Option<ApprovalRequest> {
+        let receiver = self.inner.approval_rx.lock().ok()?;
+        receiver.try_recv().ok()
+    }
+
     /// `read_answer` is the readline call; separating it keeps the interruption
     /// branch testable without a terminal.
     fn pump_permissions_with(
         &self,
         mut read_answer: impl FnMut(&str) -> Result<String, ReadlineError>,
     ) {
-        loop {
-            let request = {
-                let Ok(receiver) = self.inner.approval_rx.lock() else {
-                    return;
-                };
-                match receiver.try_recv() {
-                    Ok(request) => request,
-                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
-                }
-            };
+        while let Some(request) = self.next_approval() {
             println!(
                 "\n\x1b[31m[run? subagent]\x1b[0m\n{DIM}{} (subagent) wants to run:\x1b[0m\n\x1b[35m$ {}\x1b[0m",
                 request.name, request.command
@@ -501,6 +581,7 @@ mod tests {
             status: AgentStatus::Waiting,
             result: None,
             pending_command: Some("mkdir gated".to_owned()),
+            cancelled: false,
         }));
         manager
             .inner
@@ -531,6 +612,7 @@ mod tests {
                 status: AgentStatus::Running,
                 result: None,
                 pending_command: None,
+                cancelled: false,
             }));
             manager.inner.agents.lock().unwrap().push(AgentRecord {
                 state: state.clone(),

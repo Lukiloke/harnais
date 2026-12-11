@@ -29,6 +29,13 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
     dir
 }
 
+/// Serializes tests that drive the process-wide Ctrl+C flag. Both the agent
+/// tests and the offline end-to-end test must share this one lock.
+pub fn interrupt_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 pub struct Reply {
     pub status: u16,
     pub content_type: &'static str,

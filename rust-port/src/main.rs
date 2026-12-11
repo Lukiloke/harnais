@@ -2,15 +2,21 @@ mod agent;
 mod atomic;
 mod commands;
 mod config;
+#[cfg(test)]
+mod e2e;
 mod guard;
+mod ops;
 mod provider;
 mod render;
 mod sessions;
+mod skills;
 mod statusbar;
 mod subagents;
 #[cfg(test)]
 mod test_support;
+mod theme;
 mod tools;
+mod tui;
 mod ui;
 mod width;
 
@@ -24,13 +30,14 @@ use std::{
 };
 
 use commands::{
-    Command, EXPORT_USAGE, HELP, IMPORT_USAGE, PERMISSIONS_USAGE, SESSION_USAGE, SUBAGENTS_USAGE,
-    THINK_USAGE,
+    Command, EXPORT_USAGE, HELP, IMPORT_USAGE, MODEL_USAGE, PERMISSIONS_USAGE, SESSION_USAGE,
+    SKILLS_USAGE, SKILL_USAGE, SUBAGENTS_USAGE, THEME_USAGE, THINK_USAGE,
 };
 use config::{Config, LEVELS};
 use provider::{Message, Provider, SYSTEM};
 use render::DIM;
 use sessions::{named, SessionSettings, SessionStore, CURRENT};
+use skills::{Skill, SkillStore};
 use subagents::SubagentManager;
 use tools::PermissionMode;
 use ui::{editor, read_prompt};
@@ -51,20 +58,67 @@ fn run() -> Result<i32> {
         println!("{USAGE}");
         return Ok(0);
     }
+    if version_requested(&args) {
+        println!("harnais {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
     let directory = env::current_dir().context("could not determine current directory")?;
-    let config = Config::discover(&directory)?;
+    let mut config = Config::discover(&directory)?;
     let headless = args.iter().any(|arg| arg == "--headless");
+    if args.iter().any(|arg| arg == "--no-instructions") {
+        args.retain(|arg| arg != "--no-instructions");
+        config = config.with_instructions(false);
+    }
+    if let Some(model) = take_option(&mut args, "--model") {
+        config.model = model;
+    } else if args.iter().any(|arg| arg == "--model") {
+        return usage_error(MODEL_USAGE);
+    }
     if headless {
-        args.retain(|arg| arg != "--headless");
+        let yes = args.iter().any(|arg| arg == "--yes");
+        args.retain(|arg| arg != "--headless" && arg != "--yes");
+        if yes {
+            config = config.with_permissions(PermissionMode::Override);
+        }
         run_headless_cli(args, config)
     } else {
-        run_interactive(config, directory)
+        let resume = if args.iter().any(|arg| arg == "--resume") {
+            Some(take_option(&mut args, "--resume"))
+        } else {
+            None
+        };
+        let classic = args.iter().any(|arg| arg == "--classic");
+        args.retain(|arg| arg != "--yes" && arg != "--classic");
+        // Keep the scrollback REPL for pipes, tests and `--classic`; a real
+        // terminal gets the full-screen shell by default.
+        if !classic && io::stdin().is_terminal() && io::stdout().is_terminal() {
+            tui::run(config, directory, resume)
+        } else {
+            run_interactive(config, directory, resume)
+        }
     }
 }
 
 const HEADLESS_USAGE: &str =
-    "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override]";
-const USAGE: &str = "usage: harnais                         start the interactive session\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override]";
+    "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
+const USAGE: &str = "usage: harnais [--resume [name]] [--model name] [--no-instructions] [--classic]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+
+fn version_requested(args: &[String]) -> bool {
+    !args.iter().any(|arg| arg == "--headless")
+        && args.iter().any(|arg| arg == "--version" || arg == "-V")
+}
+
+/// Removes `flag value` from the argument list. A missing value is reported by
+/// the caller so the exit status stays 2.
+fn take_option(args: &mut Vec<String>, flag: &str) -> Option<String> {
+    let index = args.iter().position(|arg| arg == flag)?;
+    let value = args
+        .get(index + 1)
+        .filter(|value| !value.starts_with('-'))?;
+    let value = value.clone();
+    args.drain(index..=index + 1);
+    Some(value)
+}
 
 struct HeadlessArgs {
     permission: PermissionMode,
@@ -153,7 +207,22 @@ fn usage_error(message: &str) -> Result<i32> {
     Ok(2)
 }
 
-fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
+/// Starts a new conversation: fresh system prompt and a fresh autosave target.
+///
+/// Keeping the previous name would make the next turn overwrite the file of
+/// the conversation the user just cleared.
+fn clear_context(messages: &mut Vec<Message>, autosave_name: &mut Option<String>) {
+    messages.clear();
+    messages.push(Message::system(SYSTEM));
+    *autosave_name = None;
+}
+
+fn run_interactive(
+    mut config: Config,
+    directory: PathBuf,
+    startup_resume: Option<Option<String>>,
+) -> Result<i32> {
+    crate::theme::set(&config.theme);
     let provider = Provider::new(config.clone())?;
     let subagents = SubagentManager::new(provider.clone(), config.clone(), false);
     if io::stdout().is_terminal() {
@@ -171,6 +240,13 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
     );
     let _statusbar = StatusBarGuard;
     let store = SessionStore::default();
+    // Keep the session list usable without deleting named saves: only old
+    // timestamped autosaves are pruned, newest first. A startup resume prunes
+    // after loading instead, so the resumed conversation is protected even
+    // when it is older than the newest 50 autosaves.
+    if startup_resume.is_none() {
+        let _ = store.prune_autosaves(50);
+    }
     if let Some((modified, name)) = store.list().first() {
         let minutes = modified
             .elapsed()
@@ -182,7 +258,23 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
     let mut save_warned = false;
     // Chosen once per conversation, like the reference's `_autosave_file`.
     let mut autosave_name: Option<String> = None;
+    let mut skills = SkillStore::discover(&directory);
+    ui::set_skill_names(skills.names());
+    let mut active_skill: Option<Skill> = None;
     let mut session = editor().context("could not initialize terminal input")?;
+    if let Some(name) = startup_resume {
+        do_resume(
+            &mut messages,
+            &mut config,
+            &provider,
+            &store,
+            &subagents,
+            name.as_deref().unwrap_or_default(),
+            &mut autosave_name,
+        )?;
+        let _ = store.prune_autosaves_except(50, autosave_name.as_deref());
+        update_statusbar(&config);
+    }
 
     loop {
         let user = match read_prompt(&mut session) {
@@ -198,8 +290,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
             // subagent a chance to ask for approval.
             Command::Empty => subagents.pump_permissions(&mut session),
             Command::Clear => {
-                messages.clear();
-                messages.push(Message::system(SYSTEM));
+                clear_context(&mut messages, &mut autosave_name);
                 if io::stdout().is_terminal() {
                     print!("\x1b[2J\x1b[H");
                 }
@@ -208,23 +299,85 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 statusbar::repaint();
             }
             Command::Help => println!("{DIM}{HELP}\x1b[0m"),
+            Command::Model(name) => {
+                let Some(name) = name else {
+                    println!("{DIM}model: {} · {MODEL_USAGE}\x1b[0m", config.model);
+                    continue;
+                };
+                apply_model(
+                    name,
+                    &mut config,
+                    &provider,
+                    &subagents,
+                    &ops::current_cwd(&directory),
+                )?;
+            }
+            Command::Theme(name) => {
+                let Some(name) = name else {
+                    println!(
+                        "{DIM}theme: {} · available: {} (saved in config.json)\x1b[0m",
+                        crate::theme::current().slug,
+                        crate::theme::names()
+                    );
+                    continue;
+                };
+                let Some(selected) = crate::theme::set(name) else {
+                    println!("{DIM}{THEME_USAGE}\x1b[0m");
+                    continue;
+                };
+                let saved = config.save_theme(selected.slug, &ops::current_cwd(&directory));
+                statusbar::repaint();
+                match saved {
+                    Ok(()) => println!("{DIM}theme: {} (saved)\x1b[0m", selected.label),
+                    Err(error) => println!(
+                        "\x1b[31mcannot save theme: {error:#}\x1b[0m\n{DIM}theme: {} (this session only)\x1b[0m",
+                        selected.label
+                    ),
+                }
+            }
+            Command::Cost => {
+                let usage = provider.usage();
+                println!(
+                    "{DIM}tokens: prompt {} · completion {} · total {}\x1b[0m",
+                    usage.prompt_tokens, usage.completion_tokens, usage.total_tokens
+                );
+            }
+            Command::Compact => match ops::compact(&mut messages, &provider) {
+                Ok(line) => println!("{DIM}{line}\x1b[0m"),
+                Err(line) => println!("\x1b[31m{line}\x1b[0m"),
+            },
             Command::Continue => {
                 println!();
-                agent::chat(
-                    &mut messages,
-                    Some("Continue."),
-                    &provider,
-                    &config,
-                    &subagents,
-                );
+                match active_skill.as_ref() {
+                    Some(skill) => {
+                        agent::chat_with_skill(
+                            &mut messages,
+                            Some("Continue."),
+                            &provider,
+                            &config,
+                            &subagents,
+                            Some(skill),
+                        );
+                    }
+                    None => {
+                        agent::chat(
+                            &mut messages,
+                            Some("Continue."),
+                            &provider,
+                            &config,
+                            &subagents,
+                        );
+                    }
+                }
                 autosave(
                     &store,
                     &messages,
                     &config,
-                    &current_cwd(&directory),
+                    &ops::current_cwd(&directory),
                     &mut save_warned,
                     &mut autosave_name,
                 );
+                statusbar::set_agents(subagents.busy_names().len());
                 println!();
                 println!();
             }
@@ -247,7 +400,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     );
                     continue;
                 };
-                let saved = config.save_permissions(mode, &current_cwd(&directory));
+                let saved = config.save_permissions(mode, &ops::current_cwd(&directory));
                 // `save_permissions` applies the mode in memory before writing
                 // the file, so the bar must follow even when persisting failed:
                 // the message promises "this session only", and the session
@@ -273,6 +426,19 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     "{DIM}default permissions: {} · change with /subagents perm allow|excluded|override\x1b[0m",
                     subagents.default_mode()
                 );
+                statusbar::set_agents(subagents.busy_names().len());
+            }
+            Command::SubagentResult(id) => match subagents.result(id) {
+                Some(line) => println!("{DIM}{line}\x1b[0m"),
+                None => println!("{DIM}no subagent with id '{id}'\x1b[0m"),
+            },
+            Command::SubagentCancel(id) => {
+                if subagents.cancel(id) {
+                    statusbar::set_agents(subagents.busy_names().len());
+                    println!("{DIM}subagent {id}: cancellation requested\x1b[0m");
+                } else {
+                    println!("{DIM}no subagent with id '{id}'\x1b[0m");
+                }
             }
             Command::SubagentPermissions(mode) => match mode.and_then(PermissionMode::parse) {
                 Some(mode) => {
@@ -291,13 +457,14 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 match store.save(
                     &messages,
                     &name,
-                    &session_settings(&config, &current_cwd(&directory)),
+                    &ops::session_settings(&config, &ops::current_cwd(&directory)),
                 ) {
                     Ok(_) => println!("{DIM}saved: {name}\x1b[0m"),
                     Err(error) => println!("\x1b[31mcannot save: {error:#}\x1b[0m"),
                 }
             }
             Command::Resume(name) => {
+                active_skill = None;
                 do_resume(
                     &mut messages,
                     &mut config,
@@ -309,7 +476,12 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 )?;
                 update_statusbar(&config);
             }
-            Command::Sessions => {
+            Command::Sessions(argument) => {
+                if let Some(argument) = argument {
+                    remove_session(argument, &store, &mut autosave_name);
+                    continue;
+                }
+                active_skill = None;
                 resume_from_list(
                     &mut messages,
                     &mut config,
@@ -320,6 +492,72 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 )?;
                 update_statusbar(&config);
             }
+            Command::Skills(argument) => {
+                handle_skills(
+                    argument,
+                    &mut skills,
+                    &mut active_skill,
+                    &ops::current_cwd(&directory),
+                    &directory,
+                );
+                ui::set_skill_names(skills.names());
+            }
+            Command::Skill(argument) => {
+                let Some(argument) = argument else {
+                    println!("{DIM}{SKILL_USAGE}\x1b[0m");
+                    continue;
+                };
+                if argument == "off" {
+                    active_skill = None;
+                    println!("{DIM}skill: off\x1b[0m");
+                    continue;
+                }
+                let (name, args) = match argument.split_once(' ') {
+                    Some((name, args)) => (name, args.trim()),
+                    None => (argument, ""),
+                };
+                let Some(skill) = skills.get(name) else {
+                    println!("{DIM}no skill named '{name}' — /skills lists them\x1b[0m");
+                    continue;
+                };
+                let skill = skill.clone();
+                println!(
+                    "{DIM}skill: {} · {} tools{}\x1b[0m",
+                    skill.name,
+                    skill
+                        .tools
+                        .as_ref()
+                        .map_or("all".to_owned(), |tools| tools.join(", ")),
+                    skill
+                        .description
+                        .is_empty()
+                        .then(String::new)
+                        .unwrap_or_else(|| format!(" · {}", skill.description))
+                );
+                active_skill = Some(skill.clone());
+                if !args.is_empty() {
+                    println!();
+                    agent::chat_with_skill(
+                        &mut messages,
+                        Some(args),
+                        &provider,
+                        &config,
+                        &subagents,
+                        Some(&skill),
+                    );
+                    autosave(
+                        &store,
+                        &messages,
+                        &config,
+                        &ops::current_cwd(&directory),
+                        &mut save_warned,
+                        &mut autosave_name,
+                    );
+                    statusbar::set_agents(subagents.busy_names().len());
+                    println!();
+                    println!();
+                }
+            }
             Command::Session(argument) => {
                 let (sub, rest) = match argument.split_once(' ') {
                     Some((sub, rest)) => (sub, rest.trim()),
@@ -327,6 +565,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 };
                 match sub {
                     "resume" => {
+                        active_skill = None;
                         if rest.is_empty() {
                             resume_from_list(
                                 &mut messages,
@@ -352,9 +591,31 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                         if rest.is_empty() {
                             println!("{DIM}usage: /session export <file>\x1b[0m");
                         } else {
-                            do_export(&messages, &config, &current_cwd(&directory), rest);
+                            do_export(&messages, &config, &ops::current_cwd(&directory), rest);
                         }
                     }
+                    "rename" => {
+                        if rest.is_empty() {
+                            println!("{DIM}usage: /session rename <new name>\x1b[0m");
+                        } else if let Some(current) = autosave_name.clone() {
+                            match store.rename(&current, rest) {
+                                Ok(path) => {
+                                    autosave_name = Some(
+                                        path.file_name()
+                                            .map(|name| name.to_string_lossy().into_owned())
+                                            .unwrap_or_default(),
+                                    );
+                                    println!("{DIM}renamed to {}\x1b[0m", path.display());
+                                }
+                                Err(error) => println!("\x1b[31mcannot rename: {error:#}\x1b[0m"),
+                            }
+                        } else {
+                            println!(
+                                "{DIM}nothing to rename yet — save or run a turn first\x1b[0m"
+                            );
+                        }
+                    }
+                    "rm" => remove_session(rest, &store, &mut autosave_name),
                     "import" => {
                         if rest.is_empty() {
                             println!("{DIM}usage: /session import <file>\x1b[0m");
@@ -377,7 +638,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 if path.is_empty() {
                     println!("{DIM}{EXPORT_USAGE}\x1b[0m");
                 } else {
-                    do_export(&messages, &config, &current_cwd(&directory), path);
+                    do_export(&messages, &config, &ops::current_cwd(&directory), path);
                 }
             }
             Command::Import(path) => {
@@ -385,6 +646,7 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                     println!("{DIM}{IMPORT_USAGE}\x1b[0m");
                     continue;
                 }
+                active_skill = None;
                 do_import(
                     &mut messages,
                     &mut config,
@@ -400,20 +662,30 @@ fn run_interactive(mut config: Config, directory: PathBuf) -> Result<i32> {
                 println!();
                 // A cancelled turn is rolled back inside `agent::chat`; the
                 // history before it is untouched and the REPL keeps running.
-                if let Some(prompt) =
-                    agent::chat(&mut messages, Some(text), &provider, &config, &subagents)
-                {
+                let reply = match active_skill.as_ref() {
+                    Some(skill) => agent::chat_with_skill(
+                        &mut messages,
+                        Some(text),
+                        &provider,
+                        &config,
+                        &subagents,
+                        Some(skill),
+                    ),
+                    None => agent::chat(&mut messages, Some(text), &provider, &config, &subagents),
+                };
+                if let Some(prompt) = reply {
                     println!("{DIM}{prompt}\x1b[0m");
                 }
                 autosave(
                     &store,
                     &messages,
                     &config,
-                    &current_cwd(&directory),
+                    &ops::current_cwd(&directory),
                     &mut save_warned,
                     &mut autosave_name,
                 );
                 let busy = subagents.busy_names();
+                statusbar::set_agents(busy.len());
                 if !busy.is_empty() {
                     println!(
                         "{DIM}· subagents still working: {} — listed by /subagents; ask me to check on them\x1b[0m",
@@ -438,49 +710,31 @@ impl Drop for StatusBarGuard {
 }
 
 /// The process working directory, which a resumed session may have changed.
-fn current_cwd(fallback: &Path) -> PathBuf {
-    env::current_dir().unwrap_or_else(|_| fallback.to_path_buf())
+/// Applies `/model`: persists the choice, then updates the live provider and
+/// subagent settings so the very next request uses the new model.
+fn apply_model(
+    name: &str,
+    config: &mut Config,
+    provider: &Provider,
+    subagents: &SubagentManager,
+    directory: &Path,
+) -> Result<()> {
+    let saved = config.save_model(name, directory);
+    provider.update_config(config.clone())?;
+    subagents.update_config(config.clone());
+    statusbar::set_model(name);
+    match saved {
+        Ok(()) => println!("{DIM}model: {name} (saved)\x1b[0m"),
+        Err(error) => println!(
+            "\x1b[31mcannot save model: {error:#}\x1b[0m\n{DIM}model: {name} (this session only)\x1b[0m"
+        ),
+    }
+    Ok(())
 }
 
 fn update_statusbar(config: &Config) {
     statusbar::set_thinking(config.thinking_level.as_deref().unwrap_or("off"));
     statusbar::set_permissions(config.permissions.as_str());
-}
-
-fn session_settings(config: &Config, cwd: &Path) -> SessionSettings {
-    SessionSettings {
-        model: Some(config.model.clone()),
-        thinking_level: Some(config.thinking_level.clone()),
-        permissions: Some(config.permissions.as_str().to_owned()),
-        cwd: Some(cwd.to_string_lossy().into_owned()),
-    }
-}
-
-/// Applies settings stored with a resumed or imported session.
-fn apply_session_settings(
-    config: &mut Config,
-    provider: &Provider,
-    settings: &SessionSettings,
-) -> Result<()> {
-    if let Some(level) = &settings.thinking_level {
-        if level.as_deref().is_none_or(|level| LEVELS.contains(&level)) {
-            config.thinking_level = level.clone();
-        }
-    }
-    if let Some(mode) = settings
-        .permissions
-        .as_deref()
-        .and_then(PermissionMode::parse)
-    {
-        config.permissions = mode;
-    }
-    if let Some(directory) = settings.cwd.as_deref() {
-        if std::path::Path::new(directory).is_dir() {
-            std::env::set_current_dir(directory)
-                .with_context(|| format!("could not restore session directory {directory}"))?;
-        }
-    }
-    provider.update_config(config.clone())
 }
 
 /// Autosaves the current context, warning at most once when persistence is unavailable.
@@ -492,18 +746,8 @@ fn autosave(
     warned: &mut bool,
     name: &mut Option<String>,
 ) {
-    let settings = session_settings(config, cwd);
-    let result = if messages
-        .iter()
-        .any(|message| matches!(message, Message::User { .. }))
-    {
-        // One name per conversation; deriving it per turn scattered a
-        // single conversation across one timestamped file per turn.
-        store.autosave_into(name, messages, &settings)
-    } else {
-        store.save(messages, CURRENT, &settings)
-    };
-    if let Err(error) = result {
+    let settings = ops::session_settings(config, cwd);
+    if let Err(error) = ops::autosave(store, messages, &settings, name) {
         if !*warned {
             println!("{DIM}· session persistence unavailable: {error:#}\x1b[0m");
             *warned = true;
@@ -612,7 +856,7 @@ fn do_resume(
         }
     };
     *messages = loaded;
-    apply_session_settings(config, provider, &settings)?;
+    ops::apply_session_settings(config, provider, &settings, false)?;
     subagents.update_config(config.clone());
     // The resumed file becomes the autosave target, so later turns update it
     // in place instead of overwriting an unrelated conversation's file.
@@ -629,22 +873,166 @@ fn do_resume(
     Ok(())
 }
 
-fn do_export(messages: &[Message], config: &Config, cwd: &Path, path: &str) {
-    // `std::path::absolute` is Python's `os.path.abspath`: it anchors a
-    // relative path at the working directory and normalizes `.` and `..`
-    // without resolving symlinks.
-    let target = match std::path::absolute(sessions::expand_user(path)) {
-        Ok(target) => target,
-        Err(error) => {
-            println!("\x1b[31mcannot export: {error:#}\x1b[0m");
+/// `/skills`: list, inspect, remove, export and import skills.
+fn handle_skills(
+    argument: Option<&str>,
+    store: &mut SkillStore,
+    active: &mut Option<Skill>,
+    cwd: &Path,
+    directory: &Path,
+) {
+    let Some(argument) = argument else {
+        let skills = store.list();
+        if skills.is_empty() {
+            println!(
+                "{DIM}no skills — add .harnais/skills/<name>/SKILL.md in the project or ~/.harnais/skills\x1b[0m"
+            );
             return;
         }
+        for skill in skills {
+            println!(
+                "{DIM}{} · {} · tools: {}\x1b[0m",
+                skill.name,
+                skill.description,
+                skill.tools_label()
+            );
+        }
+        return;
     };
-    if let Err(error) = sessions::export(messages, &session_settings(config, cwd), &target) {
-        println!("\x1b[31mcannot export: {error:#}\x1b[0m");
+    let (sub, rest) = match argument.split_once(' ') {
+        Some((sub, rest)) => (sub, rest.trim()),
+        None => (argument, ""),
+    };
+    match sub {
+        "show" => match store.get(rest) {
+            Some(skill) => {
+                println!("{}\n{}", skill.name, skill.description);
+                println!(
+                    "tools: {}\nallow: {}\npermissions: {}",
+                    skill.tools_label(),
+                    skill.allow_label(),
+                    skill
+                        .permissions
+                        .map_or("global".to_owned(), |mode| mode.to_string())
+                );
+                println!("---\n{}", skill.prompt);
+            }
+            None => println!("{DIM}no skill named '{rest}'\x1b[0m"),
+        },
+        "rm" => {
+            let name = rest;
+            if store.get(name).is_none() {
+                println!("{DIM}no skill named '{name}'\x1b[0m");
+                return;
+            }
+            if !confirm(&format!("remove skill '{name}'?")) {
+                return;
+            }
+            match store.remove(name) {
+                Ok(path) => {
+                    if active.as_ref().is_some_and(|skill| skill.name == name) {
+                        *active = None;
+                    }
+                    println!("{DIM}removed: {}\x1b[0m", path.display());
+                }
+                Err(error) => println!("\x1b[31mcannot remove: {error:#}\x1b[0m"),
+            }
+        }
+        "export" => {
+            let Some((name, path)) = rest.split_once(' ') else {
+                println!("{DIM}{SKILLS_USAGE}\x1b[0m");
+                return;
+            };
+            let Some(skill) = store.get(name) else {
+                println!("{DIM}no skill named '{name}'\x1b[0m");
+                return;
+            };
+            let target = match std::path::absolute(sessions::expand_user(path.trim())) {
+                Ok(target) => target,
+                Err(error) => {
+                    println!("\x1b[31mcannot export skill: {error:#}\x1b[0m");
+                    return;
+                }
+            };
+            match skills::export(skill, &target) {
+                Ok(()) => println!("{DIM}exported skill: {}\x1b[0m", target.display()),
+                Err(error) => println!("\x1b[31mcannot export skill: {error:#}\x1b[0m"),
+            }
+        }
+        "import" => {
+            let source = match std::path::absolute(sessions::expand_user(rest)) {
+                Ok(source) => source,
+                Err(error) => {
+                    println!("\x1b[31mcannot import skill: {error:#}\x1b[0m");
+                    return;
+                }
+            };
+            let skill = match skills::read_import(&source) {
+                Ok(skill) => skill,
+                Err(error) => {
+                    println!("\x1b[31mcannot import skill: {error:#}\x1b[0m");
+                    return;
+                }
+            };
+            let root = skills::project_root(directory);
+            let exists = root.join(&skill.name).exists();
+            if exists && !confirm(&format!("replace existing skill '{}'?", skill.name)) {
+                return;
+            }
+            match skills::install(&skill, &root, exists) {
+                Ok(path) => {
+                    *store = SkillStore::discover(directory);
+                    *active = None;
+                    println!(
+                        "{DIM}imported skill: {} ({}) — review it with /skills show {}\x1b[0m",
+                        skill.name,
+                        path.display(),
+                        skill.name
+                    );
+                }
+                Err(error) => println!("\x1b[31mcannot import skill: {error:#}\x1b[0m"),
+            }
+        }
+        _ => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
+    }
+    let _ = cwd;
+}
+
+/// `/sessions rm <n>` and `/session rm <n>`.
+fn remove_session(argument: &str, store: &SessionStore, autosave_name: &mut Option<String>) {
+    let Some(number) = argument.trim().strip_prefix("rm") else {
+        println!("{DIM}{SESSION_USAGE}\x1b[0m");
+        return;
+    };
+    let found = store.list();
+    let index = number.trim().parse::<usize>().ok();
+    let Some((_, name)) = index
+        .filter(|index| (1..=found.len().min(15)).contains(index))
+        .and_then(|index| found.get(index - 1))
+    else {
+        println!("{DIM}usage: /sessions rm <number from /sessions>\x1b[0m");
+        return;
+    };
+    if !confirm(&format!("delete session '{name}'?")) {
         return;
     }
-    println!("{DIM}exported: {}\x1b[0m", target.display());
+    match store.remove(name) {
+        Ok(()) => {
+            if autosave_name.as_deref() == Some(name.as_str()) {
+                *autosave_name = None;
+            }
+            println!("{DIM}removed: {name}\x1b[0m");
+        }
+        Err(error) => println!("\x1b[31mcannot remove session: {error:#}\x1b[0m"),
+    }
+}
+
+fn do_export(messages: &[Message], config: &Config, cwd: &Path, path: &str) {
+    let settings = ops::session_settings(config, cwd);
+    match ops::export(messages, &settings, path) {
+        Ok(target) => println!("{DIM}exported: {}\x1b[0m", target.display()),
+        Err(error) => println!("\x1b[31m{error}\x1b[0m"),
+    }
 }
 
 fn do_import(
@@ -655,18 +1043,10 @@ fn do_import(
     path: &str,
     autosave_name: &mut Option<String>,
 ) -> Result<()> {
-    let source = match std::path::absolute(sessions::expand_user(path)) {
-        Ok(source) => source,
+    let (loaded, settings, source) = match ops::load_session(&SessionStore::default(), path) {
+        Ok(value) => value,
         Err(error) => {
-            println!("\x1b[31mcannot import: {error:#}\x1b[0m");
-            return Ok(());
-        }
-    };
-    let mut settings = SessionSettings::default();
-    let loaded = match SessionStore::default().load(&source, Some(&mut settings)) {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            println!("\x1b[31mcannot import: {error:#}\x1b[0m");
+            println!("\x1b[31m{error}\x1b[0m");
             return Ok(());
         }
     };
@@ -674,7 +1054,7 @@ fn do_import(
         return Ok(());
     }
     *messages = loaded;
-    apply_session_settings(config, provider, &settings)?;
+    ops::apply_session_settings(config, provider, &settings, false)?;
     subagents.update_config(config.clone());
     // An import starts a new conversation: never overwrite the imported file.
     *autosave_name = None;
@@ -687,26 +1067,9 @@ fn do_import(
 }
 
 fn print_sessions(found: &[(SystemTime, String)]) {
-    if found.is_empty() {
-        println!("{DIM}no saved sessions\x1b[0m");
-        return;
+    for line in sessions::numbered(found) {
+        println!("{DIM}{line}\x1b[0m");
     }
-    for (index, (_, name)) in found.iter().take(15).enumerate() {
-        println!("{DIM}{:>2}. {name}\x1b[0m", index + 1);
-    }
-}
-
-#[cfg(test)]
-fn session_list_lines(found: &[(SystemTime, String)]) -> Vec<String> {
-    if found.is_empty() {
-        return vec!["no saved sessions".to_owned()];
-    }
-    found
-        .iter()
-        .take(15)
-        .enumerate()
-        .map(|(index, (_, name))| format!("{:>2}. {name}", index + 1))
-        .collect()
 }
 
 #[cfg(test)]
@@ -715,10 +1078,49 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn clearing_the_context_starts_a_fresh_autosave() {
+        let (config, root) = crate::test_support::make_config("http://127.0.0.1:1/v1", json!({}));
+        let store = SessionStore::new(crate::test_support::temp_dir("clear-autosave"));
+        let previous = "autosave-previous.json";
+        store
+            .save(
+                &[Message::user("old conversation")],
+                previous,
+                &SessionSettings::default(),
+            )
+            .unwrap();
+
+        let mut messages = vec![Message::system(SYSTEM), Message::user("old conversation")];
+        let mut autosave_name = Some(previous.to_owned());
+        clear_context(&mut messages, &mut autosave_name);
+        assert_eq!(messages, vec![Message::system(SYSTEM)]);
+        assert!(autosave_name.is_none());
+
+        messages.push(Message::user("new conversation"));
+        let mut warned = false;
+        autosave(
+            &store,
+            &messages,
+            &config,
+            &root,
+            &mut warned,
+            &mut autosave_name,
+        );
+        assert!(autosave_name
+            .as_deref()
+            .is_some_and(|name| name != previous));
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(store.dir().join(previous)).unwrap()).unwrap();
+        assert_eq!(raw["messages"][0]["content"], "old conversation");
+        let _ = std::fs::remove_dir_all(store.dir());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn sessions_list_numbers_choices_and_handles_empty_list() {
         let found = vec![(SystemTime::now(), "autosave-one.json".to_owned())];
-        assert_eq!(session_list_lines(&found), vec![" 1. autosave-one.json"]);
-        assert_eq!(session_list_lines(&[]), vec!["no saved sessions"]);
+        assert_eq!(sessions::numbered(&found), vec![" 1. autosave-one.json"]);
+        assert_eq!(sessions::numbered(&[]), vec!["no saved sessions"]);
     }
 
     #[test]
@@ -732,7 +1134,7 @@ mod tests {
             permissions: Some("override".to_owned()),
             cwd: None,
         };
-        apply_session_settings(&mut config, &provider, &settings).unwrap();
+        ops::apply_session_settings(&mut config, &provider, &settings, false).unwrap();
         assert_eq!(config.thinking_level, None);
         assert_eq!(config.permissions, PermissionMode::Override);
         // Python keeps the active model rather than switching it per session.
@@ -748,16 +1150,16 @@ mod tests {
         let previous = std::env::current_dir().unwrap();
         let target = root.join("session-cwd");
         std::fs::create_dir(&target).unwrap();
-        let saved = session_settings(&config, &target);
+        let saved = ops::session_settings(&config, &target);
         assert_eq!(
             saved.cwd.as_deref(),
             Some(target.to_string_lossy().as_ref())
         );
-        let result = apply_session_settings(&mut config, &provider, &saved);
+        let result = ops::apply_session_settings(&mut config, &provider, &saved, false);
         let actual = std::env::current_dir().unwrap();
         // Saves and autosaves must record the directory the session moved to,
         // not the one the REPL started in.
-        let stored = session_settings(&config, &current_cwd(&root));
+        let stored = ops::session_settings(&config, &ops::current_cwd(&root));
         std::env::set_current_dir(previous).unwrap();
         let _ = std::fs::remove_dir_all(&root);
 
@@ -780,9 +1182,10 @@ mod tests {
             ..SessionSettings::default()
         };
 
-        apply_session_settings(&mut config, &provider, &settings).unwrap();
+        ops::apply_session_settings(&mut config, &provider, &settings, false).unwrap();
         assert_eq!(std::env::current_dir().unwrap(), previous);
-        apply_session_settings(&mut config, &provider, &SessionSettings::default()).unwrap();
+        ops::apply_session_settings(&mut config, &provider, &SessionSettings::default(), false)
+            .unwrap();
         assert_eq!(std::env::current_dir().unwrap(), previous);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -799,7 +1202,7 @@ mod tests {
             permissions: Some("bogus".to_owned()),
             cwd: None,
         };
-        apply_session_settings(&mut config, &provider, &settings).unwrap();
+        ops::apply_session_settings(&mut config, &provider, &settings, false).unwrap();
         assert_eq!(config.thinking_level.as_deref(), Some("high"));
         assert_eq!(config.permissions, PermissionMode::Allow);
         let _ = std::fs::remove_dir_all(dir);

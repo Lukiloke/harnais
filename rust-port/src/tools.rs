@@ -1,7 +1,9 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::{
+    fs,
     io::Read,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -203,6 +205,167 @@ fn run_bash_with_cancel(
         text.push_str("\n[exit code: -1]");
     }
     Ok(Some(truncate_tail(text)))
+}
+
+/// Reads a text file, numbering lines so the model can point at them.
+pub fn read_file(path: &str, offset: usize, limit: usize) -> Result<String> {
+    let text = fs::read_to_string(path).with_context(|| format!("cannot read {path}"))?;
+    let limit = limit.clamp(1, 2000);
+    let start = offset.saturating_sub(1);
+    let lines: Vec<&str> = text.lines().skip(start).take(limit).collect();
+    if lines.is_empty() {
+        return Ok(format!("(no lines at offset {offset})"));
+    }
+    Ok(lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| format!("{:>5}: {line}", start + index + 1))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// Writes a text file atomically, creating parent directories.
+pub fn write_file(path: &str, content: &str) -> Result<String> {
+    let target = PathBuf::from(path);
+    if let Some(parent) = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    crate::atomic::write_atomic(&target, content.as_bytes())
+        .with_context(|| format!("cannot write {path}"))?;
+    Ok(format!("wrote {} bytes to {path}", content.len()))
+}
+
+/// Replaces exactly one occurrence of `old` with `new`.
+pub fn edit_file(path: &str, old: &str, new: &str) -> Result<String> {
+    if old.is_empty() {
+        bail!("old text must not be empty");
+    }
+    let text = fs::read_to_string(path).with_context(|| format!("cannot read {path}"))?;
+    let matches = text.matches(old).count();
+    if matches == 0 {
+        bail!("text not found in {path}");
+    }
+    if matches > 1 {
+        bail!("text appears {matches} times in {path}; make it unique");
+    }
+    let updated = text.replacen(old, new, 1);
+    crate::atomic::write_atomic(Path::new(path), updated.as_bytes())
+        .with_context(|| format!("cannot write {path}"))?;
+    Ok(format!(
+        "edited {path} ({} -> {} bytes)",
+        text.len(),
+        updated.len()
+    ))
+}
+
+/// Lists files below the working directory whose relative path matches a glob.
+pub fn glob_files(pattern: &str) -> Result<String> {
+    let cwd = std::env::current_dir().context("cannot determine current directory")?;
+    let mut matches = Vec::new();
+    walk_files(&cwd, 0, &mut matches);
+    let mut found: Vec<String> = matches
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path.strip_prefix(&cwd).ok()?;
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            glob_match(pattern, &relative).then_some(relative)
+        })
+        .collect();
+    found.sort();
+    found.truncate(200);
+    if found.is_empty() {
+        return Ok("(no matches)".to_owned());
+    }
+    Ok(found.join("\n"))
+}
+
+/// Searches text files below `path` (default: the working directory).
+pub fn grep_files(pattern: &str, path: Option<&str>) -> Result<String> {
+    let root = path
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_dir().context("cannot determine current directory")?);
+    let mut files = Vec::new();
+    if root.is_file() {
+        files.push(root.clone());
+    } else {
+        walk_files(&root, 0, &mut files);
+    }
+    let mut hits = Vec::new();
+    for file in files {
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        for (index, line) in text.lines().enumerate() {
+            if line.contains(pattern) {
+                hits.push(format!("{}:{}: {line}", file.display(), index + 1));
+                if hits.len() >= 200 {
+                    return Ok(format!("{}\n(truncated at 200 matches)", hits.join("\n")));
+                }
+            }
+        }
+    }
+    if hits.is_empty() {
+        return Ok("(no matches)".to_owned());
+    }
+    Ok(hits.join("\n"))
+}
+
+fn walk_files(directory: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 || out.len() >= 5000 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "target" | "node_modules" | "venv" | "dist" | "build"
+            )
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            walk_files(&path, depth + 1, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Minimal `*`/`?` glob used by `glob_files`.
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut retry) = (None, 0);
+    while ti < text.len() {
+        if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some(pi);
+            retry = ti;
+            pi += 1;
+        } else if let Some(star) = star {
+            pi = star + 1;
+            retry += 1;
+            ti = retry;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == '*' {
+        pi += 1;
+    }
+    pi == pattern.len()
 }
 
 fn receive_output(
@@ -533,6 +696,22 @@ mod tests {
             run_bash_cancellable(command, &cancelled).unwrap(),
             Some("(no output)".to_owned())
         );
+    }
+
+    #[test]
+    fn native_file_tools_roundtrip_and_refuse_ambiguous_edits() {
+        let dir = crate::test_support::temp_dir("file-tools");
+        let path = dir.join("notes.txt");
+        let path = path.to_string_lossy().into_owned();
+        write_file(&path, "alpha\nbeta\ngamma\n").unwrap();
+        let read = read_file(&path, 2, 1).unwrap();
+        assert!(read.contains("2: beta"), "{read}");
+        edit_file(&path, "beta", "BETA").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("BETA"));
+        assert!(edit_file(&path, "missing", "x").is_err());
+        write_file(&path, "same same").unwrap();
+        assert!(edit_file(&path, "same", "x").is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

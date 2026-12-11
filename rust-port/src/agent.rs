@@ -1,6 +1,8 @@
 use anyhow::Result;
 use rustyline::error::ReadlineError;
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,8 +16,12 @@ use crate::{
     guard::Guard,
     provider::{Message, Provider, ProviderError, StreamEvent, ToolCall, SUBAGENT_SYSTEM, SYSTEM},
     render::{note_thinking, show_tool, LiveAnswer, DIM},
+    skills::Skill,
     subagents::{AgentState, AgentStatus, SubagentManager},
-    tools::{approved, parse_tool_args, run_bash},
+    tools::{
+        approved, edit_file, glob_files, grep_files, parse_tool_args, read_file, run_bash,
+        write_file,
+    },
 };
 
 const HEADLESS_INSTRUCTION: &str = "Work fully autonomously until the task is complete. You will not be asked anything mid-run, so never stop to ask questions — make the reasonable decision yourself. When you are done, end with a final message that is a concise summary of exactly what you did and what the result was.";
@@ -25,7 +31,104 @@ const SUBAGENT_NOTE: &str =
 
 /// Set by the console handler; read by the turn that is running.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+/// What the user chose when a command needed approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmation {
+    Yes,
+    Always,
+    No,
+    Interrupted,
+}
+
+/// Output surface for one interactive turn.
+///
+/// The classic REPL implements this with stdout; the full-screen shell
+/// implements it with its own transcript and modal dialogs. Keeping this
+/// boundary here means the provider/tool loop is identical in both modes.
+pub trait TurnUi {
+    fn begin(&mut self);
+    fn stream(&mut self, event: StreamEvent<'_>, started: Instant);
+    fn finish(&mut self);
+    fn tool(&mut self, command: &str, output: &str);
+    fn reasoning_note(&mut self, text: &str, started: Instant);
+    fn error(&mut self, text: &str);
+    fn confirm(&mut self, command: &str) -> Confirmation;
+}
+
+/// Stdout-backed renderer used by the classic scrollback REPL.
+#[derive(Default)]
+struct ConsoleUi {
+    live: Option<LiveAnswer>,
+}
+
+impl TurnUi for ConsoleUi {
+    fn begin(&mut self) {
+        self.live = Some(LiveAnswer::new());
+    }
+
+    fn stream(&mut self, event: StreamEvent<'_>, started: Instant) {
+        let live = self.live.get_or_insert_with(LiveAnswer::new);
+        match event {
+            StreamEvent::Reasoning(text) => live.reasoning(text),
+            StreamEvent::Content(text) => live.content(text, started),
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(live) = self.live.take() {
+            live.finish();
+        }
+    }
+
+    fn tool(&mut self, command: &str, output: &str) {
+        show_tool(command, output);
+    }
+
+    fn reasoning_note(&mut self, text: &str, started: Instant) {
+        note_thinking(text, started);
+    }
+
+    fn error(&mut self, text: &str) {
+        println!("\x1b[31m{text}\x1b[0m");
+    }
+
+    fn confirm(&mut self, command: &str) -> Confirmation {
+        let mut editor = match crate::ui::editor() {
+            Ok(editor) => editor,
+            Err(_) => return Confirmation::No,
+        };
+        let mut read_answer = |prompt: &str| editor.readline(prompt);
+        confirm_action_with(command, &mut read_answer)
+    }
+}
+
+/// Lets the full-screen shell cancel a running turn without a SIGINT.
+pub fn request_interrupt() {
+    INTERRUPT.store(true, Ordering::SeqCst);
+}
 static HANDLER: std::sync::Once = std::sync::Once::new();
+/// Exact commands the user approved with `a` for the rest of this process.
+static ALWAYS: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+
+fn always_approved(command: &str) -> bool {
+    ALWAYS
+        .get()
+        .and_then(|set| set.lock().ok().map(|set| set.contains(command)))
+        .unwrap_or(false)
+}
+
+fn remember_approval(command: &str) {
+    let set = ALWAYS.get_or_init(|| std::sync::Mutex::new(HashSet::new()));
+    match set.lock() {
+        Ok(mut set) => {
+            set.insert(command.to_owned());
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().insert(command.to_owned());
+        }
+    }
+}
 
 /// Installs the Ctrl+C handler once. `ctrlc` allows a single handler per
 /// process, and it replaces the default termination behaviour, so it must be
@@ -48,11 +151,54 @@ pub fn chat(
     config: &Config,
     subagents: &SubagentManager,
 ) -> Option<&'static str> {
+    chat_with_skill(messages, user, provider, config, subagents, None)
+}
+
+/// Runs one turn with an optional active skill: its prompt is added to each
+/// request (never to the saved history) and its tool list narrows what the
+/// model may call.
+pub fn chat_with_skill(
+    messages: &mut Vec<Message>,
+    user: Option<&str>,
+    provider: &Provider,
+    config: &Config,
+    subagents: &SubagentManager,
+    skill: Option<&Skill>,
+) -> Option<&'static str> {
+    let mut ui = ConsoleUi::default();
+    chat_with_skill_ui(messages, user, provider, config, subagents, skill, &mut ui)
+}
+
+/// Same turn as [`chat_with_skill`], rendered through a caller-provided UI.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_with_skill_ui(
+    messages: &mut Vec<Message>,
+    user: Option<&str>,
+    provider: &Provider,
+    config: &Config,
+    subagents: &SubagentManager,
+    skill: Option<&Skill>,
+    ui: &mut dyn TurnUi,
+) -> Option<&'static str> {
     let mark = messages.len();
     install_interrupt_handler();
     // A Ctrl+C from the previous turn must not cancel this one.
     INTERRUPT.store(false, Ordering::SeqCst);
-    let outcome = run_turn(messages, user, provider, config, subagents, &INTERRUPT);
+    let instructions = config
+        .load_instructions
+        .then(|| project_instructions(config))
+        .flatten();
+    let outcome = run_turn(
+        messages,
+        user,
+        provider,
+        config,
+        subagents,
+        skill,
+        instructions.as_deref(),
+        &INTERRUPT,
+        ui,
+    );
     INTERRUPT.store(false, Ordering::SeqCst);
     match outcome {
         Some(()) => None,
@@ -63,42 +209,41 @@ pub fn chat(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_turn(
     messages: &mut Vec<Message>,
     user: Option<&str>,
     provider: &Provider,
     config: &Config,
     subagents: &SubagentManager,
+    skill: Option<&Skill>,
+    instructions: Option<&str>,
     cancelled: &AtomicBool,
+    ui: &mut dyn TurnUi,
 ) -> Option<()> {
     if let Some(user) = user {
         messages.push(Message::user(user));
     }
     let mut guard = Guard::new(config.max_tool_rounds);
     while guard.next_round() {
-        if let Some(nudge) = guard.wrap_up_needed() {
-            messages.push(Message::system(nudge));
-        }
         if cancelled.load(Ordering::SeqCst) {
             return None;
         }
+        // The wrap-up nudge belongs to this request only: storing it would
+        // replay a stale "N rounds left" instruction when the session is
+        // resumed and could make the model stop early for no reason.
+        let request = request_messages(messages, guard.wrap_up_needed(), skill, instructions);
+        let tools =
+            crate::provider::tool_schemas_for(skill.and_then(|skill| skill.tools.as_deref()));
         let started = Instant::now();
-        let mut live = LiveAnswer::new();
-        let response = provider.complete(
-            messages,
-            &crate::provider::tool_schemas(),
-            true,
-            |event| match event {
-                StreamEvent::Reasoning(text) => live.reasoning(text),
-                StreamEvent::Content(text) => live.content(text, started),
-            },
-        );
+        ui.begin();
+        let response = provider.complete(&request, &tools, true, |event| {
+            ui.stream(event, started);
+        });
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                if live.had_content() {
-                    live.finish();
-                }
+                ui.finish();
                 // A stream cut by Ctrl+C is a cancellation, not a failure.
                 if cancelled.load(Ordering::SeqCst) {
                     return None;
@@ -111,16 +256,16 @@ fn run_turn(
                 } else {
                     ""
                 };
-                println!(
-                    "{DIM}· provider error{}: {}{}\x1b[0m",
+                ui.error(&format!(
+                    "· provider error{}: {}{}",
                     status.map(|code| format!(" ({code})")).unwrap_or_default(),
                     error,
                     hint
-                );
+                ));
                 return Some(());
             }
         };
-        live.finish();
+        ui.finish();
         if cancelled.load(Ordering::SeqCst) {
             return None;
         }
@@ -135,10 +280,10 @@ fn run_turn(
                     return None;
                 }
                 let is_spawn = call.function.name == "spawn_subagent";
-                let (command, mut output) = run_tool_call(&call, subagents, |command| {
-                    run_interactive_command(command, config, cancelled)
+                let (command, mut output) = run_tool_call(&call, subagents, skill, |command| {
+                    run_interactive_command_ui(command, config, skill, cancelled, ui)
                 });
-                show_tool(&command, &output);
+                ui.tool(&command, &output);
                 output = guard.check(&command, &output);
                 messages.push(Message::tool(call.id, output));
                 if is_spawn {
@@ -153,9 +298,9 @@ fn run_turn(
         }
         if response.content.is_empty() {
             if !response.reasoning.is_empty() {
-                note_thinking(&response.reasoning, started);
+                ui.reasoning_note(&response.reasoning, started);
             }
-            println!("\x1b[31m(empty response)\x1b[0m");
+            ui.error("(empty response)");
             return Some(());
         }
         // Keep the answer: without it the next turn has the question but not
@@ -164,9 +309,66 @@ fn run_turn(
         return Some(());
     }
     if final_summary(messages, provider).is_empty() {
-        println!("\x1b[31mStopped: too many tool rounds.\x1b[0m");
+        ui.error("Stopped: too many tool rounds.");
     }
     Some(())
+}
+
+/// Builds the request for one round, adding the guard's wrap-up nudge without
+/// appending it to the conversation history.
+fn request_messages<'a>(
+    messages: &'a [Message],
+    nudge: Option<String>,
+    skill: Option<&Skill>,
+    instructions: Option<&str>,
+) -> Cow<'a, [Message]> {
+    if nudge.is_none() && skill.is_none() && instructions.is_none() {
+        return Cow::Borrowed(messages);
+    }
+    let mut request = messages.to_vec();
+    // Keep the base system message first: it carries the tool protocol and
+    // the OS-specific shell rules. Project instructions and the skill follow.
+    let mut at = usize::from(!request.is_empty());
+    if let Some(instructions) = instructions {
+        request.insert(
+            at,
+            Message::system(format!(
+                "Project instructions (AGENTS.md/CLAUDE.md):\n\n{instructions}"
+            )),
+        );
+        at += 1;
+    }
+    if let Some(skill) = skill {
+        request.insert(
+            at,
+            Message::system(format!(
+                "Active skill '{}' ({}) — follow this skill's instructions for the task.\n\n{}",
+                skill.name, skill.description, skill.prompt
+            )),
+        );
+    }
+    if let Some(nudge) = nudge {
+        request.push(Message::system(nudge));
+    }
+    Cow::Owned(request)
+}
+
+/// Reads `AGENTS.md` or `CLAUDE.md` from the working directory, capped so a
+/// huge file cannot crowd out the task.
+fn project_instructions(config: &Config) -> Option<String> {
+    const MAX_BYTES: usize = 50 * 1024;
+    let mut parts = Vec::new();
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let Ok(text) = std::fs::read_to_string(config.working_dir.join(name)) else {
+            continue;
+        };
+        let text = text.trim();
+        if !text.is_empty() {
+            let capped: String = text.chars().take(MAX_BYTES).collect();
+            parts.push(format!("# {name}\n\n{capped}"));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 /// Budget exhausted: one last request without tools asking the model to report
@@ -200,8 +402,14 @@ fn final_summary(messages: &mut Vec<Message>, provider: &Provider) -> String {
 /// auto-approved shows the `[run?]` panel; like Python's
 /// `except KeyboardInterrupt`, Ctrl+C while that prompt is open means "do not
 /// run this one" and leaves the rest of the turn to finish.
-fn run_interactive_command(command: &str, config: &Config, cancelled: &AtomicBool) -> String {
-    run_interactive_command_with(command, config, cancelled, |prompt| {
+#[cfg(test)]
+fn run_interactive_command(
+    command: &str,
+    config: &Config,
+    skill: Option<&Skill>,
+    cancelled: &AtomicBool,
+) -> String {
+    run_interactive_command_with(command, config, skill, cancelled, |prompt| {
         let mut editor = match crate::ui::editor() {
             Ok(editor) => editor,
             // No usable terminal input: deny like a closed stdin.
@@ -211,17 +419,61 @@ fn run_interactive_command(command: &str, config: &Config, cancelled: &AtomicBoo
     })
 }
 
+fn run_interactive_command_ui(
+    command: &str,
+    config: &Config,
+    skill: Option<&Skill>,
+    cancelled: &AtomicBool,
+    ui: &mut dyn TurnUi,
+) -> String {
+    run_interactive_command_with_action(command, config, skill, cancelled, |command| {
+        ui.confirm(command)
+    })
+}
+
 /// `read_answer` is the readline call; separating it keeps the interruption
 /// branch testable without a terminal.
+#[cfg(test)]
 fn run_interactive_command_with(
     command: &str,
     config: &Config,
+    skill: Option<&Skill>,
     cancelled: &AtomicBool,
     mut read_answer: impl FnMut(&str) -> Result<String, ReadlineError>,
 ) -> String {
-    if !approved(config.permissions, command) && !confirm_with(command, cancelled, &mut read_answer)
-    {
-        return "(denied by user)".to_owned();
+    run_interactive_command_with_action(command, config, skill, cancelled, |command| {
+        confirm_action_with(command, &mut read_answer)
+    })
+}
+
+fn run_interactive_command_with_action(
+    command: &str,
+    config: &Config,
+    skill: Option<&Skill>,
+    cancelled: &AtomicBool,
+    mut confirm: impl FnMut(&str) -> Confirmation,
+) -> String {
+    if let Some(skill) = skill {
+        if !skill.permits_command(command) {
+            return format!(
+                "(denied by skill '{}': command outside its allowed patterns)",
+                skill.name
+            );
+        }
+    }
+    if !approved(config.permissions, command) && !always_approved(command) {
+        match confirm(command) {
+            Confirmation::Yes => {}
+            Confirmation::Always => remember_approval(command),
+            Confirmation::Interrupted => {
+                // Ctrl+C at the panel refuses this command only, like
+                // Python's KeyboardInterrupt around input(): clear the
+                // turn-wide flag so the rest of the turn still runs.
+                cancelled.store(false, Ordering::SeqCst);
+                return "(denied by user)".to_owned();
+            }
+            Confirmation::No => return "(denied by user)".to_owned(),
+        }
     }
     if cancelled.load(Ordering::SeqCst) {
         return "(interrupted by user)".to_owned();
@@ -234,26 +486,38 @@ fn run_interactive_command_with(
     }
 }
 
-fn confirm_with(
+fn confirm_action_with(
     command: &str,
-    cancelled: &AtomicBool,
     read_answer: &mut impl FnMut(&str) -> Result<String, ReadlineError>,
-) -> bool {
+) -> Confirmation {
+    show_diff_preview(command);
     println!("\n\x1b[31m[run?]\x1b[0m\n\x1b[35m\x1b[3m{command}\x1b[0m");
-    match read_answer(&format!("{DIM}run this? [y/N] \x1b[0m")) {
-        Ok(answer) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
-        // Ctrl+C at the panel refuses this command only, like Python's
-        // KeyboardInterrupt around input(): clear the turn-wide flag so the
-        // rest of the turn still runs and the model receives the denial.
-        Err(ReadlineError::Interrupted) => {
-            println!();
-            cancelled.store(false, Ordering::SeqCst);
-            false
-        }
+    match read_answer(&format!("{DIM}run this? [y/N/a=always] \x1b[0m")) {
+        Ok(answer) => match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Confirmation::Yes,
+            "a" | "always" => Confirmation::Always,
+            _ => Confirmation::No,
+        },
+        Err(ReadlineError::Interrupted) => Confirmation::Interrupted,
         // EOF or a read error: deny instead of leaving the turn parked.
-        Err(_) => {
-            println!();
-            false
+        Err(_) => Confirmation::No,
+    }
+}
+
+/// Shows the pending worktree changes before a command that looks like it
+/// writes, without asking for a shell approval.
+fn show_diff_preview(command: &str) {
+    let first = command.lines().next().unwrap_or_default();
+    let writes = first.contains('>')
+        || ["rm ", "mv ", "cp ", "mkdir ", "touch "]
+            .iter()
+            .any(|prefix| first.starts_with(prefix));
+    if !writes {
+        return;
+    }
+    if let Ok(diff) = crate::tools::run_bash("git diff --stat") {
+        if diff != "(no output)" {
+            println!("{DIM}{diff}\x1b[0m");
         }
     }
 }
@@ -262,13 +526,14 @@ fn confirm_with(
 pub fn run_tool_call(
     call: &ToolCall,
     subagents: &SubagentManager,
+    skill: Option<&Skill>,
     mut run_command: impl FnMut(&str) -> String,
 ) -> (String, String) {
     let args = match parse_tool_args(&call.function.arguments) {
         Ok(args) => args,
         Err(error) => return (String::new(), error),
     };
-    run_tool(&call.function.name, &args, subagents, |command| {
+    run_tool(&call.function.name, &args, subagents, skill, |command| {
         run_command(command)
     })
 }
@@ -277,18 +542,48 @@ fn run_tool(
     name: &str,
     args: &serde_json::Map<String, Value>,
     subagents: &SubagentManager,
+    skill: Option<&Skill>,
     mut run_command: impl FnMut(&str) -> String,
 ) -> (String, String) {
-    if matches!(name, "spawn_subagent" | "subagent_status") {
-        return (name.to_owned(), subagents.handle_tool(name, args));
+    if let Some(skill) = skill {
+        if !skill.allows_tool(name) {
+            return (
+                name.to_owned(),
+                format!(
+                    "(denied: the '{}' skill does not enable the '{name}' tool)",
+                    skill.name
+                ),
+            );
+        }
     }
-    let command = args
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let output = run_command(&command);
-    (command, output)
+    let text_arg = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+    let result = match name {
+        "read_file" => read_file(
+            text_arg("path"),
+            args.get("offset").and_then(Value::as_u64).unwrap_or(1) as usize,
+            args.get("limit").and_then(Value::as_u64).unwrap_or(400) as usize,
+        ),
+        "write_file" => write_file(text_arg("path"), text_arg("content")),
+        "edit_file" => edit_file(text_arg("path"), text_arg("old"), text_arg("new")),
+        "glob" => glob_files(text_arg("pattern")),
+        "grep" => grep_files(
+            text_arg("pattern"),
+            args.get("path").and_then(Value::as_str),
+        ),
+        _ => {
+            if matches!(name, "spawn_subagent" | "subagent_status") {
+                return (name.to_owned(), subagents.handle_tool(name, args));
+            }
+            let command = text_arg("command").to_owned();
+            let output = run_command(&command);
+            return (command, output);
+        }
+    };
+    let output = match result {
+        Ok(output) => output,
+        Err(error) => format!("(tool error: {error:#})"),
+    };
+    (format!("{name} {}", text_arg("path")), output)
 }
 
 /// Runs one autonomous task; only the final summary is returned to stdout by the CLI.
@@ -312,11 +607,18 @@ pub fn run_headless(
     let mut content = String::new();
     let mut guard = Guard::new(config.headless_max_rounds);
     while guard.next_round() {
-        if let Some(nudge) = guard.wrap_up_needed() {
-            messages.push(Message::system(nudge));
-        }
+        let instructions = config
+            .load_instructions
+            .then(|| project_instructions(config))
+            .flatten();
+        let request = request_messages(
+            &messages,
+            guard.wrap_up_needed(),
+            None,
+            instructions.as_deref(),
+        );
         let response = provider
-            .complete(&messages, &crate::provider::tool_schemas(), false, |_| {})
+            .complete(&request, &crate::provider::tool_schemas(), false, |_| {})
             .map_err(|error| anyhow::anyhow!("provider error: {error}"))?;
         content = response.content;
         if response.tool_calls.is_empty() {
@@ -328,7 +630,7 @@ pub fn run_headless(
         ));
         for call in response.tool_calls {
             let is_spawn = call.function.name == "spawn_subagent";
-            let (command, mut output) = run_tool_call(&call, subagents, |command| {
+            let (command, mut output) = run_tool_call(&call, subagents, None, |command| {
                 if approved(config.permissions, command) {
                     run_bash(command).unwrap_or_else(|error| format!("(command error: {error})"))
                 } else {
@@ -396,13 +698,34 @@ pub fn run_subagent_agent(
         Message::system(format!("{SYSTEM}\n\n{SUBAGENT_SYSTEM}")),
         Message::user(user),
     ];
+    // Every return path below sets `Done` or `Error`; dropping this guard
+    // publishes the new count even when the REPL is idle, so the bar cannot
+    // keep showing `agents: 1` for a finished worker.
+    struct BarGuard(SubagentManager);
+    impl Drop for BarGuard {
+        fn drop(&mut self) {
+            self.0.publish_count();
+        }
+    }
+    let _bar = BarGuard(manager.clone());
     let mut guard = Guard::new(config.headless_max_rounds);
     while guard.next_round() {
-        if let Some(nudge) = guard.wrap_up_needed() {
-            messages.push(Message::system(nudge));
+        if state.lock().is_ok_and(|state| state.cancelled) {
+            set_agent_result(&state, AgentStatus::Error, "cancelled by user".to_owned());
+            return;
         }
+        let instructions = config
+            .load_instructions
+            .then(|| project_instructions(&config))
+            .flatten();
+        let request = request_messages(
+            &messages,
+            guard.wrap_up_needed(),
+            None,
+            instructions.as_deref(),
+        );
         let response =
-            match provider.complete(&messages, &crate::provider::tool_schemas(), false, |_| {}) {
+            match provider.complete(&request, &crate::provider::tool_schemas(), false, |_| {}) {
                 Ok(response) => response,
                 Err(error) => {
                     set_agent_result(
@@ -414,6 +737,10 @@ pub fn run_subagent_agent(
                 }
             };
         let content = response.content;
+        if state.lock().is_ok_and(|state| state.cancelled) {
+            set_agent_result(&state, AgentStatus::Error, "cancelled by user".to_owned());
+            return;
+        }
         if response.tool_calls.is_empty() {
             set_agent_result(
                 &state,
@@ -432,7 +759,11 @@ pub fn run_subagent_agent(
             response.tool_calls.clone(),
         ));
         for call in response.tool_calls {
-            let (command, output) = run_tool_call(&call, &manager, |command| {
+            if state.lock().is_ok_and(|state| state.cancelled) {
+                set_agent_result(&state, AgentStatus::Error, "cancelled by user".to_owned());
+                return;
+            }
+            let (command, output) = run_tool_call(&call, &manager, None, |command| {
                 manager.run_command(&state, command)
             });
             let output = guard.check(&command, &output);
@@ -471,8 +802,7 @@ mod tests {
     /// `chat` reads the process-wide interrupt flag, so tests that drive it
     /// must not overlap with each other.
     fn interrupt_guard() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|error| error.into_inner())
+        crate::test_support::interrupt_guard()
     }
 
     fn manager() -> SubagentManager {
@@ -606,6 +936,15 @@ mod tests {
                 Some("Wrapped up".to_owned()),
                 Vec::new()
             ))
+        );
+        // The nudge is request-only: a resumed session must not replay a stale
+        // "N tool rounds left" system instruction.
+        assert!(
+            messages.iter().all(|message| match message {
+                Message::System { content } => !content.contains("tool round"),
+                _ => true,
+            }),
+            "the wrap-up nudge leaked into the saved conversation: {messages:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -781,6 +1120,52 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_prompt_is_request_only_and_filters_tools() {
+        let server = MockServer::start(vec![plain_content("reviewed")]);
+        let (config, dir) = make_config(&server.base_url, json!({}));
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider.clone(), config.clone(), false);
+        let skill = Skill {
+            name: "review".to_owned(),
+            description: "Rust review".to_owned(),
+            tools: Some(vec!["bash".to_owned()]),
+            allow: Vec::new(),
+            permissions: None,
+            prompt: "SKILL-PROMPT-MARKER".to_owned(),
+            path: std::path::PathBuf::new(),
+        };
+        let _guard = interrupt_guard();
+        let mut messages = vec![Message::system("sys")];
+        chat_with_skill(
+            &mut messages,
+            Some("review it"),
+            &provider,
+            &config,
+            &manager,
+            Some(&skill),
+        );
+        let requests = server.finish();
+        let sent = requests[0]["messages"].as_array().unwrap();
+        assert!(
+            sent.iter().any(|message| message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("SKILL-PROMPT-MARKER"))),
+            "the skill prompt must reach the provider"
+        );
+        let tools = requests[0]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["function"]["name"], "bash");
+        assert!(
+            messages.iter().all(|message| match message {
+                Message::System { content } => !content.contains("SKILL-PROMPT-MARKER"),
+                _ => true,
+            }),
+            "the skill prompt must stay out of the saved history"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn interactive_answer_stays_in_conversation_history() {
         let reply = |text: &str| Reply {
             status: 200,
@@ -837,7 +1222,10 @@ mod tests {
             &provider,
             &config,
             &manager,
-            &cancelled
+            None,
+            None,
+            &cancelled,
+            &mut ConsoleUi::default()
         )
         .is_none());
         // The user message was appended; `chat` is what rolls the turn back.
@@ -863,7 +1251,7 @@ mod tests {
             .with_permissions(crate::tools::PermissionMode::Override);
         let cancelled = AtomicBool::new(true);
         assert_eq!(
-            run_interactive_command(&command, &config, &cancelled),
+            run_interactive_command(&command, &config, None, &cancelled),
             "(interrupted by user)"
         );
         assert!(!marker.exists(), "a cancelled command still ran");
@@ -886,9 +1274,9 @@ mod tests {
         // flag, so the rest of the turn still runs to its final answer.
         let cancelled = AtomicBool::new(true);
         assert_eq!(
-            run_interactive_command_with(&absent_command, &config, &cancelled, |_| Err(
-                ReadlineError::Interrupted
-            )),
+            run_interactive_command_with(&absent_command, &config, None, &cancelled, |_| {
+                Err(ReadlineError::Interrupted)
+            }),
             "(denied by user)"
         );
         assert!(
@@ -903,9 +1291,9 @@ mod tests {
         // EOF is a refusal too, instead of leaving the turn parked.
         let cancelled = AtomicBool::new(false);
         assert_eq!(
-            run_interactive_command_with(&absent_command, &config, &cancelled, |_| Err(
-                ReadlineError::Eof
-            )),
+            run_interactive_command_with(&absent_command, &config, None, &cancelled, |_| {
+                Err(ReadlineError::Eof)
+            }),
             "(denied by user)"
         );
         assert!(!absent.exists());
@@ -913,9 +1301,9 @@ mod tests {
         // An explicit "no" stays a refusal.
         let cancelled = AtomicBool::new(false);
         assert_eq!(
-            run_interactive_command_with(&absent_command, &config, &cancelled, |_| Ok(
-                "n".to_owned()
-            )),
+            run_interactive_command_with(&absent_command, &config, None, &cancelled, |_| {
+                Ok("n".to_owned())
+            }),
             "(denied by user)"
         );
         assert!(!absent.exists());
@@ -924,9 +1312,10 @@ mod tests {
         let allowed = dir.join("gated-allowed");
         let allowed_command = format!("mkdir \"{}\"", allowed.display());
         let cancelled = AtomicBool::new(false);
-        let output = run_interactive_command_with(&allowed_command, &config, &cancelled, |_| {
-            Ok("yes".to_owned())
-        });
+        let output =
+            run_interactive_command_with(&allowed_command, &config, None, &cancelled, |_| {
+                Ok("yes".to_owned())
+            });
         assert_ne!(output, "(denied by user)");
         assert!(allowed.exists(), "an explicit yes must run the command");
 
@@ -967,7 +1356,8 @@ mod tests {
     #[test]
     fn invalid_arguments_return_the_original_bad_arguments_error() {
         let manager = manager();
-        let (command, output) = run_tool_call(&call("bash", "{"), &manager, |_| "never".to_owned());
+        let (command, output) =
+            run_tool_call(&call("bash", "{"), &manager, None, |_| "never".to_owned());
         assert!(command.is_empty());
         assert!(output.starts_with("(bad tool arguments:"));
     }
@@ -975,8 +1365,12 @@ mod tests {
     #[test]
     fn dispatch_keeps_subagent_tool_names_as_the_command_label() {
         let manager = manager();
-        let (command, output) =
-            run_tool_call(&call("subagent_status", "{}"), &manager, |_| unreachable!());
+        let (command, output) = run_tool_call(
+            &call("subagent_status", "{}"),
+            &manager,
+            None,
+            |_| unreachable!(),
+        );
         assert_eq!(command, "subagent_status");
         assert_eq!(output, "No subagents have been spawned.");
     }

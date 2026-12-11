@@ -5,25 +5,55 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const ACCENT: &str = "\x1b[35m";
-pub const DIM: &str = "\x1b[90m";
+pub use crate::theme::{ACCENT, ACCENT2, BORDER, CODE, DIM};
 const RESET: &str = "\x1b[0m";
 
-/// Prints the startup banner and selected model name.
+/// Prints a compact, theme-specific header and the selected model name.
 pub fn show_banner(model: &str) {
-    println!(
-        "{ACCENT}\
-                                         ██╗██╗
-██╗  ██╗ █████╗ ██████╗ ███╗   ██╗ █████╗ ██╗███████╗
-██║  ██║██╔══██╗██╔══██╗████╗  ██║██╔══██╗██║██╔════╝
-███████║███████║██████╔╝██╔██╗ ██║███████║██║███████╗
-██╔══██║██╔══██║██╔══██╗██║╚██╗██║██╔══██║██║╚════██║
-██║  ██║██║  ██║██║  ██║██║ ╚████║██║  ██║██║███████║
-╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝╚═╝  ╚═╝╚══════╝{RESET}
-
-{DIM}   {model} · /exit to quit{RESET}"
-    );
+    for line in banner_for(crate::theme::current(), model) {
+        println!("{line}");
+    }
     crate::statusbar::repaint();
+}
+
+/// Builds the banner separately from printing it so every theme's wordmark is
+/// testable without switching the process-wide palette.
+fn banner_for(theme: crate::theme::Theme, model: &str) -> Vec<String> {
+    match theme.slug {
+        "atelier" => vec![
+            String::new(),
+            format!("  {ACCENT}HARNAIS{RESET}  {DIM}· {}{RESET}", theme.tagline),
+            format!(
+                "  {BORDER}────────────────────────────────────────────────────────────{RESET}"
+            ),
+            format!("  {DIM}{model} · /help for commands · /theme{RESET}"),
+            String::new(),
+        ],
+        "flux" => vec![
+            String::new(),
+            format!(
+                "  {ACCENT}[ HΛRNAIS ]{RESET}  {DIM}// {}{RESET}",
+                theme.tagline
+            ),
+            format!("  {BORDER}>>>{RESET} {DIM}{model} · /help · /theme{RESET}"),
+            String::new(),
+        ],
+        _ => vec![
+            String::new(),
+            format!(
+                "  {BORDER}╭──────────────────────────────────────────────────────────────╮{RESET}"
+            ),
+            format!(
+                "  {BORDER}│{RESET}  {ACCENT}h a r n a i s{RESET}   {DIM}{}{RESET}",
+                theme.label
+            ),
+            format!("  {BORDER}│{RESET}  {DIM}{model} · /help for commands · /theme{RESET}"),
+            format!(
+                "  {BORDER}╰──────────────────────────────────────────────────────────────╯{RESET}"
+            ),
+            String::new(),
+        ],
+    }
 }
 
 /// Output shown in a command panel: at most six lines, then a count of the rest.
@@ -52,24 +82,31 @@ pub fn show_tool(command: &str, output: &str) {
         .max()
         .unwrap_or(0)
         .min(100);
-    // Python's panel is titled "⚙ shell" in its top border.
-    let title = " ⚙ shell ";
+    let theme = crate::theme::current();
+    let title = theme.tool_title;
     let dashes = (width + 4).max(title.chars().count() + 1);
-    let fill = "─".repeat(dashes - title.chars().count() - 1);
-    let rule = "─".repeat(dashes);
-    println!("{DIM}┌─{title}{fill}┐{RESET}");
+    let fill = theme.horizontal.repeat(dashes - title.chars().count() - 1);
+    let rule = theme.horizontal.repeat(dashes);
+    println!(
+        "{BORDER}{}{}{title}{fill}{}{RESET}",
+        theme.top_left, theme.horizontal, theme.top_right
+    );
     let mut command_lines = command.lines();
     println!(
-        "{DIM}│{RESET} {ACCENT}\x1b[3m$ {}{RESET}",
+        "{BORDER}{}{RESET} {ACCENT}\x1b[3m$ {}{RESET}",
+        theme.vertical,
         command_lines.next().unwrap_or_default()
     );
     for line in command_lines {
-        println!("{DIM}│{RESET}   {line}");
+        println!("{BORDER}{}{RESET}   {line}", theme.vertical);
     }
     for line in preview.lines() {
-        println!("{DIM}│{RESET} {line}");
+        println!("{BORDER}{}{RESET} {line}", theme.vertical);
     }
-    println!("{DIM}└{rule}┘{RESET}");
+    println!(
+        "{BORDER}{}{rule}{}{RESET}",
+        theme.bottom_left, theme.bottom_right
+    );
     crate::statusbar::repaint();
 }
 
@@ -190,10 +227,6 @@ impl LiveAnswer {
         crate::statusbar::repaint();
         true
     }
-
-    pub fn had_content(&self) -> bool {
-        !self.content.is_empty()
-    }
 }
 
 /// Terminal size available to a live frame, leaving the prompt and status bar out.
@@ -240,7 +273,7 @@ pub fn render_markdown(markdown: &str) -> String {
     for event in parser {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                output.push_str("\n\x1b[1;35m");
+                output.push_str(&format!("\n\x1b[1m{ACCENT}"));
                 if level == HeadingLevel::H1 {
                     output.push_str("# ");
                 }
@@ -254,7 +287,9 @@ pub fn render_markdown(markdown: &str) -> String {
             Event::End(TagEnd::Emphasis) => output.push_str(RESET),
             Event::Start(Tag::Strikethrough) => output.push_str("\x1b[9m"),
             Event::End(TagEnd::Strikethrough) => output.push_str(RESET),
-            Event::Start(Tag::CodeBlock(_)) => output.push_str("\n\x1b[90m"),
+            Event::Start(Tag::CodeBlock(_)) => {
+                output.push_str(&format!("\n{DIM}"));
+            }
             Event::End(TagEnd::CodeBlock) => output.push_str(&format!("{RESET}\n")),
             Event::Start(Tag::Table(_)) => {}
             Event::End(TagEnd::Table) => output.push('\n'),
@@ -274,7 +309,7 @@ pub fn render_markdown(markdown: &str) -> String {
             Event::Start(Tag::Item) => output.push_str("\n  • "),
             Event::End(TagEnd::Item) => {}
             Event::Start(Tag::Link { dest_url, .. }) => {
-                output.push_str("\x1b[4;36m");
+                output.push_str(&format!("\x1b[4m{ACCENT2}"));
                 links.push(dest_url.to_string());
             }
             Event::End(TagEnd::Link) => {
@@ -283,14 +318,16 @@ pub fn render_markdown(markdown: &str) -> String {
                     output.push_str(&format!(" ({url})"));
                 }
             }
-            Event::Start(Tag::BlockQuote(_)) => output.push_str("\x1b[90m│ "),
+            Event::Start(Tag::BlockQuote(_)) => {
+                output.push_str(&format!("{DIM}│ "));
+            }
             Event::End(TagEnd::BlockQuote(_)) => output.push_str(RESET),
             Event::Rule => output.push_str("\n────────────────────────\n"),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 output.push_str(&text)
             }
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
-                output.push_str(&format!("\x1b[36m{text}{RESET}"));
+                output.push_str(&format!("{CODE}{text}{RESET}"));
             }
             Event::SoftBreak | Event::HardBreak => output.push('\n'),
             Event::FootnoteReference(text) => output.push_str(&text),
@@ -320,6 +357,17 @@ mod tests {
         assert!(output.contains("\x1b[1m"));
         assert!(output.contains("code"));
         assert!(output.contains("• first"));
+    }
+
+    #[test]
+    fn each_theme_gets_its_own_banner_shape() {
+        let banner = |index| banner_for(crate::theme::THEMES[index], "gpt-test").join("\n");
+        assert!(banner(0).contains("h a r n a i s"));
+        assert!(banner(0).contains("Orbit"));
+        assert!(banner(1).contains("HARNAIS"));
+        assert!(banner(1).contains("warm editorial notebook"));
+        assert!(banner(2).contains("HΛRNAIS"));
+        assert!(banner(2).contains(">>>"));
     }
 
     #[test]

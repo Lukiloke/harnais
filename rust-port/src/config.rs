@@ -39,6 +39,14 @@ pub struct Config {
     pub headless_max_rounds: usize,
     pub permissions: PermissionMode,
     pub subagent_permissions: PermissionMode,
+    /// Whether `AGENTS.md` / `CLAUDE.md` are added to the system prompt.
+    pub load_instructions: bool,
+    /// Selected visual theme slug (`orbit`, `atelier`, `flux`).
+    pub theme: String,
+    /// Directory project instructions are read from. It is the working
+    /// directory the config was discovered for, not the process-wide cwd, so
+    /// a resumed session and tests cannot pick up an unrelated `AGENTS.md`.
+    pub working_dir: PathBuf,
 }
 
 impl Config {
@@ -49,7 +57,11 @@ impl Config {
     #[cfg(test)]
     pub fn load_from(directory: &Path) -> Result<Self> {
         let values = read_values(&directory.join("config.json"))?;
-        Self::build(values, load_env(&directory.join(".env")))
+        Self::build(
+            values,
+            load_env(&directory.join(".env")),
+            directory.to_path_buf(),
+        )
     }
 
     /// Loads the first `config.json` found in `directory`, next to the running
@@ -60,14 +72,18 @@ impl Config {
     /// only a base: a project file overrides the fields it declares.
     pub fn discover(directory: &Path) -> Result<Self> {
         let candidates = config_candidates(directory);
-        let (path, values) = discover_values(&candidates)?;
-        let env_dir = path.parent().unwrap_or(directory);
-        Self::build(values, load_env(&env_dir.join(".env")))
+        let (_, values) = discover_values(&candidates)?;
+        Self::build(
+            values,
+            load_discovered_env(&candidates),
+            directory.to_path_buf(),
+        )
     }
 
     fn build(
         values: Map<String, Value>,
         file_env: std::collections::HashMap<String, String>,
+        working_dir: PathBuf,
     ) -> Result<Self> {
         let required = |key: &str| -> Result<String> {
             values
@@ -115,6 +131,13 @@ impl Config {
             headless_max_rounds: positive_usize(&values, "headless_max_rounds", 40),
             permissions: permission,
             subagent_permissions: subagent_permission,
+            load_instructions: true,
+            theme: values
+                .get("theme")
+                .and_then(Value::as_str)
+                .and_then(crate::theme::parse)
+                .map_or_else(|| "orbit".to_owned(), |theme| theme.slug.to_owned()),
+            working_dir,
             values,
         })
     }
@@ -137,6 +160,28 @@ impl Config {
     /// The file is re-read first so fields added by another process are kept, and the
     /// replacement is atomic so a crash cannot leave an unparsable `config.json`.
     pub fn save_permissions(&mut self, mode: PermissionMode, directory: &Path) -> Result<()> {
+        self.permissions = mode;
+        self.save_field(
+            "permissions",
+            Value::String(mode.as_str().to_owned()),
+            directory,
+        )
+    }
+
+    /// Persists the active model while preserving fields written by another process.
+    pub fn save_model(&mut self, model: &str, directory: &Path) -> Result<()> {
+        self.model = model.to_owned();
+        self.save_field("model", Value::String(model.to_owned()), directory)
+    }
+
+    /// Persists `/theme`, keeping every other config field intact.
+    pub fn save_theme(&mut self, theme: &str, directory: &Path) -> Result<()> {
+        self.theme = theme.to_owned();
+        self.save_field("theme", Value::String(theme.to_owned()), directory)
+    }
+
+    /// Writes one field back to `config.json` atomically, keeping the other fields.
+    fn save_field(&mut self, key: &str, value: Value, directory: &Path) -> Result<()> {
         let path = directory.join("config.json");
         let current = fs::read_to_string(&path)
             .ok()
@@ -145,15 +190,17 @@ impl Config {
         if let Some(current) = current {
             self.values = current;
         }
-        self.permissions = mode;
-        self.values.insert(
-            "permissions".to_owned(),
-            Value::String(mode.as_str().to_owned()),
-        );
+        self.values.insert(key.to_owned(), value);
         let mut text = to_indented_json(&Value::Object(self.values.clone()))?;
         text.push('\n');
         atomic::write_atomic(&path, text.as_bytes())
-            .context("could not save permissions to config.json")
+            .with_context(|| format!("could not save {key} to config.json"))
+    }
+
+    pub fn with_instructions(&self, enabled: bool) -> Self {
+        let mut updated = self.clone();
+        updated.load_instructions = enabled;
+        updated
     }
 
     /// Builds the provider-specific extra request field for configured reasoning levels.
@@ -254,6 +301,27 @@ fn positive_usize(values: &Map<String, Value>, key: &str, default: usize) -> usi
         _ => None,
     };
     limit.map_or(default, |limit| limit.max(1))
+}
+
+/// Finds the first `.env` in the same search path as `config.json`, then fills
+/// unset process variables so commands run by the agent inherit them.
+///
+/// The reference looks for `.env` independently of where `config.json` was
+/// found and uses `os.environ.setdefault` for every entry. Doing the lookup
+/// from the config's directory instead would ignore a project `.env` whenever
+/// `config.json` came from the executable's directory or `~/.config/harnais`,
+/// and leaving the values only in a map would hide them from child processes.
+fn load_discovered_env(candidates: &[PathBuf]) -> std::collections::HashMap<String, String> {
+    let Some(path) = first_existing(candidates, ".env") else {
+        return std::collections::HashMap::new();
+    };
+    let variables = load_env(&path);
+    for (key, value) in &variables {
+        if env::var_os(key).is_none() {
+            env::set_var(key, value);
+        }
+    }
+    variables
 }
 
 /// Reads simple `KEY=value` entries, filling only variables not already set.
@@ -434,6 +502,51 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    fn unique_key() -> String {
+        format!(
+            "HARNAIS_TEST_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+    }
+
+    #[test]
+    fn dot_env_is_found_in_a_fallback_directory_and_exported() {
+        let root = temp_dir();
+        let project = root.join("project");
+        let user = root.join("user");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        let key = unique_key();
+        env::remove_var(&key);
+        fs::write(user.join(".env"), format!("{key}=from-file\n")).unwrap();
+
+        let variables = load_discovered_env(&[project, user]);
+
+        assert_eq!(variables.get(&key).map(String::as_str), Some("from-file"));
+        assert_eq!(env::var(&key).ok().as_deref(), Some("from-file"));
+        env::remove_var(&key);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dot_env_does_not_replace_an_existing_environment_value() {
+        let root = temp_dir();
+        let key = unique_key();
+        env::set_var(&key, "already-set");
+        fs::write(root.join(".env"), format!("{key}=from-file\n")).unwrap();
+
+        let variables = load_discovered_env(std::slice::from_ref(&root));
+
+        assert!(!variables.contains_key(&key));
+        assert_eq!(env::var(&key).ok().as_deref(), Some("already-set"));
+        env::remove_var(&key);
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn empty_environment_api_key_falls_back_to_config() {
         assert_eq!(resolve_api_key(None, "cfg"), "cfg");
@@ -456,6 +569,42 @@ mod tests {
         let text = fs::read_to_string(dir.join("config.json")).unwrap();
         assert!(text.contains("\n    \"permissions\": \"excluded\""));
         assert!(text.ends_with("}\n"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saves_the_model_without_discarding_other_fields() {
+        let dir = temp_dir();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://localhost/v1","model":"old","api_key":"secret","custom":7}"#,
+        )
+        .unwrap();
+        let mut config = Config::load_from(&dir).unwrap();
+        config.save_model("new-model", &dir).unwrap();
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(saved["model"], "new-model");
+        assert_eq!(saved["custom"], 7);
+        assert_eq!(config.model, "new-model");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saves_the_theme_and_reloads_it() {
+        let dir = temp_dir();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://localhost/v1","model":"test","api_key":"secret"}"#,
+        )
+        .unwrap();
+        let mut config = Config::load_from(&dir).unwrap();
+        assert_eq!(config.theme, "orbit");
+        config.save_theme("flux", &dir).unwrap();
+        assert_eq!(Config::load_from(&dir).unwrap().theme, "flux");
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(saved["theme"], "flux");
         let _ = fs::remove_dir_all(dir);
     }
 

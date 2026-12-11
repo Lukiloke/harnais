@@ -4,5 +4,6 @@
     "max_tool_rounds": 30,
     "thinking_level": "off",
     "thinking_arg": "reasoning_effort",
-    "permissions": "allow"
+    "permissions": "allow",
+    "theme": "orbit"
 }

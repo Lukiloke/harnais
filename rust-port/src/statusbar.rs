@@ -12,7 +12,7 @@
 //! visual layer there; the REPL remains fully usable if a terminal ignores
 //! the scroll region.
 
-use crate::width::fit;
+use crate::{theme::BAR, width::fit};
 use std::{
     env,
     io::{self, IsTerminal, Write},
@@ -20,7 +20,6 @@ use std::{
 };
 
 pub const GAP_ROWS: usize = 2;
-const WHITE_BAR: &str = "\x1b[1;30;107m"; // bold black on bright white
 
 #[derive(Debug)]
 struct State {
@@ -31,6 +30,7 @@ struct State {
     home: Option<String>,
     thinking: String,
     permissions: String,
+    agents: usize,
 }
 
 impl Default for State {
@@ -43,6 +43,7 @@ impl Default for State {
             home: None,
             thinking: "off".to_owned(),
             permissions: "allow".to_owned(),
+            agents: 0,
         }
     }
 }
@@ -102,6 +103,31 @@ pub fn enable(model: &str, thinking: &str, permissions: &str) -> bool {
     // the region now and draws the bar as soon as the window is tall enough.
     redraw(&mut current);
     true
+}
+
+/// Number of subagents the bar is currently reporting; used by tests to
+/// prove the counter follows the manager instead of being painted by hand.
+#[cfg(test)]
+pub fn agents() -> usize {
+    state().agents
+}
+
+/// Updates the count of running/queued subagents and redraws the bar.
+pub fn set_agents(count: usize) {
+    let mut current = state();
+    current.agents = count;
+    if current.active {
+        redraw(&mut current);
+    }
+}
+
+/// Updates the model name and redraws the bar.
+pub fn set_model(model: &str) {
+    let mut current = state();
+    current.model = model.to_owned();
+    if current.active {
+        redraw(&mut current);
+    }
 }
 
 /// Updates the thinking level and redraws the bar.
@@ -216,8 +242,15 @@ fn text_for(current: &State) -> String {
         _ => current.cwd.clone(),
     };
     format!(
-        " {}  ·  {}  ·  thinking: {thinking}  ·  perm: {} ",
-        current.model, cwd, current.permissions
+        " {}  ·  {}  ·  thinking: {thinking}{}  ·  perm: {} ",
+        current.model,
+        cwd,
+        if current.agents == 0 {
+            String::new()
+        } else {
+            format!("  ·  agents: {}", current.agents)
+        },
+        current.permissions
     )
 }
 
@@ -231,10 +264,7 @@ fn is_under_home(path: &str, home: &str) -> bool {
 }
 
 fn bar_sequence_at(cols: usize, rows: usize, text: &str) -> String {
-    format!(
-        "\x1b7\x1b[{rows};1H{WHITE_BAR}{}\x1b[0m\x1b8",
-        fit(text, cols)
-    )
+    format!("\x1b7\x1b[{rows};1H{BAR}{}\x1b[0m\x1b8", fit(text, cols))
 }
 
 fn region_sequence(rows: usize) -> String {
@@ -306,7 +336,7 @@ mod tests {
         let sequence = bar_sequence_at(10, 24, "abcdefghijkl");
         assert_eq!(
             sequence,
-            "\x1b7\x1b[24;1H\x1b[1;30;107mabcdefghij\x1b[0m\x1b8"
+            format!("\x1b7\x1b[24;1H{BAR}abcdefghij\x1b[0m\x1b8")
         );
         let padded = fit("ab", 4);
         assert_eq!(padded, "ab  ");
@@ -327,6 +357,20 @@ mod tests {
         assert_eq!(
             text_for(&current),
             " gpt-test  ·  ~/project  ·  thinking: high  ·  perm: excluded "
+        );
+    }
+
+    #[test]
+    fn running_subagents_get_a_segment_in_the_bar() {
+        let current = State {
+            model: "gpt-test".to_owned(),
+            cwd: "~/project".to_owned(),
+            agents: 2,
+            ..State::default()
+        };
+        assert_eq!(
+            text_for(&current),
+            " gpt-test  ·  ~/project  ·  thinking: off  ·  agents: 2  ·  perm: allow "
         );
     }
 

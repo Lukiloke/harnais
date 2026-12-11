@@ -9,13 +9,15 @@ does not allow.
 
 ## Features
 
-- Interactive TUI with streamed Markdown, tool panels and an anchored status bar
-- Shell tool (`bash`) with three permission modes
-- Background subagents with their own permission policy
+- Full-screen three-pane interface (rail, transcript, activity) with three themes; `--classic` keeps the scrollback REPL with streamed Markdown
+- Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
+- User skills: `SKILL.md` prompts with their own tool list, command patterns and import/export
+- Background subagents with their own permission policy, result lookup and cancellation
 - Progress-aware tool budget: repetition detection, wrap-up nudge, closing summary
-- Sessions that autosave, resume, export and import — working directory included
+- Sessions that autosave, resume, rename, prune, export and import — working directory included
+- Project instructions from `AGENTS.md`/`CLAUDE.md`, `/cost`, `/compact`, `/model`
 - Headless mode for one-shot tasks, with an optional context file
-- Tab completion for commands, their arguments and file paths
+- Tab completion for commands, arguments, skills and paths in both interfaces, plus a live `/` command menu
 
 ## Install
 
@@ -70,15 +72,43 @@ printf 'HARNESS_API_KEY=sk-...\n' > .env
 ## Run
 
 ```sh
-harnais                                                     # interactive
+harnais                                                     # full-screen interface
+harnais --classic                                           # old scrollback REPL
+harnais --resume [name]                                     # reopen a session
+harnais --model gpt-5 --no-instructions                     # one-run overrides
 harnais --headless "fix the failing tests"                  # one-shot task
-harnais --headless "refactor X" --context notes.md --permissions allow
+harnais --headless "refactor X" --context notes.md --permissions allow --yes
 harnais --help
+harnais --version
 ```
 
 Headless runs cannot ask for approval: a command the chosen permission mode does
 not allow is denied, and the denial is returned to the model. Usage errors exit
 with status 2, provider failures with status 1.
+
+## Interface
+
+The default interface fills the terminal and has three panes:
+
+- **Harnais rail** (left): theme, sessions, context (model, directory, skill,
+  thinking level) and discovered skills.
+- **Transcript** (middle): your turns, the streamed answer and one card per tool
+  call with its command and output. Scroll with the mouse or `PgUp`/`PgDn`,
+  `Ctrl+End` returns to the newest line.
+- **Activity** (right): recent tool calls, subagents, permissions and token use.
+
+Below them sit the input line, a hint or live command menu, and a status bar.
+`/theme orbit|atelier|flux` repaints the whole layout live and saves the choice
+to `config.json`. `Tab` completes commands, their arguments, skill names and
+paths. `Ctrl+C` clears the input, or interrupts the running turn. `Ctrl+Q`,
+`Ctrl+D` and `/exit` leave the interface and restore the terminal.
+
+The transcript shows answers as plain text; Markdown rendering is available in
+`--classic` and is on the [roadmap](FEATURES.md).
+
+For pipes, tests and the previous look, `--classic` starts the scrollback REPL
+with rustyline input and the pinned status bar. The agent loop, tools,
+permissions and commands are the same in both interfaces.
 
 ## Permissions
 
@@ -97,18 +127,44 @@ boundary. Subagents get their own mode (`subagent_permissions`, default
 
 ## Slash commands
 
-`/permissions <mode>` · `/think <off|low|medium|high>` · `/subagents [perm <mode>]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions` · `/session resume [name]|export <file>|import <file>` · `/help` · `/exit`
+`/permissions <mode>` · `/model <name>` · `/think <off|low|medium|high>` · `/cost` · `/compact` · `/subagents [perm <mode>|result <id>|cancel <id>]` · `/skills [show|rm|export|import]` · `/skill <name> [args]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions [rm <n>]` · `/session resume [name]|export <file>|import <file>|rename <name>` · `/help` · `/exit`
 
-`Tab` completes commands, their arguments and paths; `↑`/`↓` walk the history;
-`Ctrl+C` clears the line at the prompt, or interrupts the running command during
-a turn (the turn is rolled back and the session keeps going).
+`Tab` completes commands, their arguments, skill names and paths in both
+interfaces; `↑`/`↓` walk the history; `Ctrl+C` clears the line at the prompt, or
+interrupts the running command during a turn (the turn is rolled back and the
+session keeps going).
+
+## Skills
+
+A skill is a prompt plus the permissions it may use, stored in
+`.harnais/skills/<name>/SKILL.md` in the project or `~/.harnais/skills/`:
+
+```markdown
+---
+name: review-rust
+description: Review a Rust diff for correctness bugs.
+tools: [bash, read_file]
+allow: ["git diff*", "cargo *"]
+permissions: excluded
+---
+You are a strict Rust reviewer...
+```
+
+`/skills` lists them, `/skills show <name>` prints the prompt, `/skill <name>`
+activates one and `/skill off` clears it. `tools` filters the schemas offered to
+the model and `allow` narrows the commands the skill may run; a skill can only
+make the global policy stricter. `/skills export <name> <file>` and
+`/skills import <file>` move versioned JSON files; an imported skill is shown
+for review before use.
 
 ## Sessions
 
 Conversations are versioned JSON files under `~/.harnais/sessions/`, autosaved
 after every turn, with settings and the working directory travelling with them.
 Writes are atomic, and a session cut in the middle of a tool call is repaired on
-load before it is sent back to the model.
+load before it is sent back to the model. `/session rename` renames the current
+file, `/sessions rm <n>` deletes one, and old timestamped autosaves are pruned
+beyond 50 files.
 
 ## Tool budget
 
@@ -116,6 +172,12 @@ load before it is sent back to the model.
 last five tool results are new, it is extended, up to 3× the base; a run that
 repeats the same command and output gets no extension. When a budget truly runs
 out, the model is asked for a final summary of what it did and found.
+
+## Project instructions
+
+`AGENTS.md` and `CLAUDE.md` in the working directory are added to the system
+prompt (capped at 50 KiB each). Pass `--no-instructions` for a run that must
+ignore them.
 
 ## Build and test
 
@@ -137,18 +199,25 @@ rust-port/
   README.md            user guide for this binary
   AUDIT.md             review passes: fixes, tests, verified limits
   PORTING_REPORT.md    reference scope and deliberate gaps
+  FEATURES.md          porting-era feature status (French)
+  ../FEATURES.md       prioritized roadmap from issue #1 and this review
+  ../docs/architecture.md  runtime overview
   src/
-    main.rs            CLI, interactive loop, session commands
+    main.rs            CLI, classic interactive loop, session/skill commands
+    tui.rs             full-screen shell: rail, transcript, activity, prompt
+    ops.rs             command logic shared by both interfaces
+    theme.rs           orbit/atelier/flux palettes
     config.rs          config.json and .env loading
-    provider.rs        OpenAI-compatible HTTP/SSE client and tool schemas
+    provider.rs        OpenAI-compatible HTTP/SSE client, tool schemas, usage
     agent.rs           interactive, headless and subagent tool loops
-    tools.rs           shell execution and permission modes
+    tools.rs           shell, native file tools and permission modes
+    skills.rs          SKILL.md parsing, discovery, import/export
     guard.rs           repetition detection and round limits
-    subagents.rs       worker threads, status and approval handoff
+    subagents.rs       worker threads, status, approvals, cancellation
     sessions.rs        atomic session files, sanitising, export/import
     render.rs          ANSI Markdown, live answer, tool panels
     statusbar.rs       reserved scroll region and bottom bar
-    ui.rs              rustyline input, history and completion
+    ui.rs              rustyline input, history, completion and live hint
 ```
 
 ## Limits
@@ -157,9 +226,15 @@ rust-port/
   so the Unix process-group and file-permission paths are unverified.
 - The status bar needs VT processing (enabled at startup on Windows) and is
   best-effort on Windows consoles.
-- A window resize is reconciled at the next prompt or repaint, because the input
-  library has no resize event.
+- `--classic`: a window resize is reconciled at the next prompt or repaint,
+  because the input library has no resize event.
+- The full-screen transcript shows plain text, not Markdown, and tool output is
+  capped at 18 lines with no expander yet.
+- Restoring the terminal relies on normal exit or unwinding: a hard kill leaves
+  the console in the alternate screen.
+- Ctrl+C during a turn is noticed when the provider sends data; a silent
+  provider delays cancellation.
 
-More detail: [`rust-port/README.md`](rust-port/README.md),
+More detail: [`FEATURES.md`](FEATURES.md), [`rust-port/README.md`](rust-port/README.md),
 [`rust-port/AUDIT.md`](rust-port/AUDIT.md),
 [`rust-port/PORTING_REPORT.md`](rust-port/PORTING_REPORT.md).

@@ -19,13 +19,28 @@ pub enum Command<'a> {
     Permissions(Option<&'a str>),
     SubagentStatus,
     SubagentPermissions(Option<&'a str>),
+    SubagentResult(&'a str),
+    SubagentCancel(&'a str),
     /// An empty name means the autosave slot.
     Save(&'a str),
     /// An empty name means the newest saved session.
     Resume(&'a str),
-    Sessions,
+    /// `/sessions [rm <n>]`; bare lists and resumes.
+    Sessions(Option<&'a str>),
     /// `/session resume|export|import`; the argument is the rest of the line.
     Session(&'a str),
+    /// `/skills [show|rm|export|import ...]`; the argument is the rest of the line.
+    Skills(Option<&'a str>),
+    /// `/skill <slug> [args]`, or `/skill off`.
+    Skill(Option<&'a str>),
+    /// `/model [name]`.
+    Model(Option<&'a str>),
+    /// `/theme [orbit|atelier|flux]`.
+    Theme(Option<&'a str>),
+    /// `/cost`: tokens reported by the provider this run.
+    Cost,
+    /// `/compact`: summarize the history and keep the summary.
+    Compact,
     /// An empty path means the command was typed without its argument.
     Export(&'a str),
     Import(&'a str),
@@ -35,12 +50,18 @@ pub enum Command<'a> {
 
 pub const THINK_USAGE: &str = "usage: /think off|low|medium|high";
 pub const PERMISSIONS_USAGE: &str = "usage: /permissions allow|excluded|override";
-pub const SUBAGENTS_USAGE: &str = "usage: /subagents perm allow|excluded|override";
+pub const SUBAGENTS_USAGE: &str =
+    "usage: /subagents [perm allow|excluded|override | result <id> | cancel <id>]";
 pub const EXPORT_USAGE: &str = "usage: /export <file>";
 pub const IMPORT_USAGE: &str = "usage: /import <file>";
 pub const SESSION_USAGE: &str =
-    "usage: /session resume [name] | export <file> | import <file> · autosaved every turn";
-pub const HELP: &str = "/exit quit · /clear screen · /continue resume · /think off|low|medium|high · /permissions allow|excluded|override · /subagents · /session resume|export|import · /save [name] · /resume [name] · /sessions · /export <file> · /import <file> · ↑↓ history · Tab complete";
+    "usage: /session resume [name] | export <file> | import <file> | rename <name> | rm <n> · autosaved every turn";
+pub const SKILLS_USAGE: &str =
+    "usage: /skills [show <name> | rm <name> | export <name> <file> | import <file>]";
+pub const SKILL_USAGE: &str = "usage: /skill <name> [args] | /skill off";
+pub const MODEL_USAGE: &str = "usage: /model <name>";
+pub const THEME_USAGE: &str = "usage: /theme orbit|atelier|flux";
+pub const HELP: &str = "/exit quit · /clear screen · /continue resume · /model <name> · /theme orbit|atelier|flux · /cost · /compact · /think off|low|medium|high · /permissions allow|excluded|override · /subagents · /session resume|export|import · /skills [show|rm|export|import] · /skill <name> [args] · /save [name] · /resume [name] · /sessions · /export <file> · /import <file> · ↑↓ history · Tab complete";
 
 /// The argument of `keyword`, when the line is the keyword alone or followed
 /// by a space. Anything else (`/exported`) is ordinary chat text.
@@ -62,8 +83,10 @@ pub fn parse(line: &str) -> Command<'_> {
         "/clear" => return Command::Clear,
         "/help" => return Command::Help,
         "/continue" => return Command::Continue,
-        "/sessions" => return Command::Sessions,
+        "/sessions" => return Command::Sessions(None),
         "/subagents" => return Command::SubagentStatus,
+        "/cost" => return Command::Cost,
+        "/compact" => return Command::Compact,
         _ => {}
     }
     if let Some(argument) = argument(line, "/think") {
@@ -75,6 +98,12 @@ pub fn parse(line: &str) -> Command<'_> {
         return Command::Permissions(mode);
     }
     if let Some(argument) = argument(line, "/subagents") {
+        if let Some(id) = argument.strip_prefix("result ") {
+            return Command::SubagentResult(id.trim());
+        }
+        if let Some(id) = argument.strip_prefix("cancel ") {
+            return Command::SubagentCancel(id.trim());
+        }
         return match argument.strip_prefix("perm") {
             Some(mode) => {
                 let mode = mode.trim();
@@ -83,8 +112,23 @@ pub fn parse(line: &str) -> Command<'_> {
             None => Command::SubagentStatus,
         };
     }
+    if let Some(argument) = argument(line, "/sessions") {
+        return Command::Sessions(Some(argument));
+    }
     if let Some(argument) = argument(line, "/session") {
         return Command::Session(argument);
+    }
+    if let Some(argument) = argument(line, "/skills") {
+        return Command::Skills((!argument.is_empty()).then_some(argument));
+    }
+    if let Some(argument) = argument(line, "/skill") {
+        return Command::Skill((!argument.is_empty()).then_some(argument));
+    }
+    if let Some(argument) = argument(line, "/model") {
+        return Command::Model((!argument.is_empty()).then_some(argument));
+    }
+    if let Some(argument) = argument(line, "/theme") {
+        return Command::Theme((!argument.is_empty()).then_some(argument));
     }
     if let Some(argument) = argument(line, "/save") {
         return Command::Save(argument);
@@ -114,6 +158,7 @@ mod tests {
         assert_eq!(parse("/thinkhard"), Command::Chat("/thinkhard"));
         assert_eq!(parse("/subagentsx"), Command::Chat("/subagentsx"));
         assert_eq!(parse("/sessionless"), Command::Chat("/sessionless"));
+        assert_eq!(parse("/skillsx"), Command::Chat("/skillsx"));
     }
 
     #[test]
@@ -122,7 +167,7 @@ mod tests {
         assert_eq!(parse("/clear "), Command::Clear);
         assert_eq!(parse("/help"), Command::Help);
         assert_eq!(parse("/continue"), Command::Continue);
-        assert_eq!(parse("/sessions"), Command::Sessions);
+        assert_eq!(parse("/sessions"), Command::Sessions(None));
         assert_eq!(parse("/subagents"), Command::SubagentStatus);
     }
 
@@ -138,6 +183,22 @@ mod tests {
         assert_eq!(parse("/resume"), Command::Resume(""));
         assert_eq!(parse("/session"), Command::Session(""));
         assert_eq!(parse("/session resume"), Command::Session("resume"));
+        assert_eq!(parse("/skills"), Command::Skills(None));
+        assert_eq!(
+            parse("/skills show review"),
+            Command::Skills(Some("show review"))
+        );
+        assert_eq!(parse("/skill"), Command::Skill(None));
+        assert_eq!(
+            parse("/skill review fix it"),
+            Command::Skill(Some("review fix it"))
+        );
+        assert_eq!(parse("/model"), Command::Model(None));
+        assert_eq!(parse("/model gpt-5"), Command::Model(Some("gpt-5")));
+        assert_eq!(parse("/theme"), Command::Theme(None));
+        assert_eq!(parse("/theme flux"), Command::Theme(Some("flux")));
+        assert_eq!(parse("/cost"), Command::Cost);
+        assert_eq!(parse("/compact"), Command::Compact);
         assert_eq!(
             parse("/session export notes.json"),
             Command::Session("export notes.json")

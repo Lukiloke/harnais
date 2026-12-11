@@ -6,10 +6,15 @@ use rustyline::{
     hint::Hinter,
     validate::Validator,
     Cmd, ConditionalEventHandler, Context, Editor, Event, EventContext, EventHandler, Helper,
-    KeyEvent, Movement, RepeatCount,
+    KeyCode, KeyEvent, Modifiers, Movement, RepeatCount,
 };
 
-use std::{borrow::Cow, fs, path::Path};
+use std::{
+    borrow::Cow,
+    fs,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 use crate::config::LEVELS;
 use crate::tools::PermissionMode;
@@ -33,9 +38,37 @@ const COMMANDS: &[&str] = &[
     "/permissions",
     "/subagents",
     "/session",
+    "/skills",
+    "/skill",
+    "/model",
+    "/theme",
+    "/cost",
+    "/compact",
 ];
 
 const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import"];
+const THEME_SUBCOMMANDS: &[&str] = &["orbit", "atelier", "flux"];
+const SKILLS_SUBCOMMANDS: &[&str] = &["show", "rm", "export", "import"];
+
+/// Skill slugs are loaded after the editor helper type is defined, so the
+/// completer reads them from one process-wide registry instead of carrying a
+/// second generic parameter through `Editor`.
+static SKILL_NAMES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+pub fn set_skill_names(names: Vec<String>) {
+    let registry = SKILL_NAMES.get_or_init(|| Mutex::new(Vec::new()));
+    match registry.lock() {
+        Ok(mut current) => *current = names,
+        Err(poisoned) => *poisoned.into_inner() = names,
+    }
+}
+
+fn skill_names() -> Vec<String> {
+    SKILL_NAMES
+        .get()
+        .and_then(|registry| registry.lock().ok().map(|names| names.clone()))
+        .unwrap_or_default()
+}
 
 #[derive(Clone, Copy)]
 pub struct CommandCompleter;
@@ -43,6 +76,37 @@ pub struct CommandCompleter;
 impl Helper for CommandCompleter {}
 impl Hinter for CommandCompleter {
     type Hint = String;
+
+    /// Shows the matching slash commands as grey text right after the cursor,
+    /// recalculated on every keystroke: typing `/` reveals the whole list and
+    /// typing more letters narrows it down.
+    fn hint(&self, line: &str, pos: usize, _ctx: &Context<'_>) -> Option<String> {
+        (pos == line.len()).then(|| command_hint(line)).flatten()
+    }
+}
+
+/// Slash commands whose name starts with `line`, alphabetically sorted.
+/// Arguments (`/think h`) and ordinary text have no menu.
+pub fn command_matches(line: &str) -> Vec<&'static str> {
+    if !line.starts_with('/') || line.contains(' ') {
+        return Vec::new();
+    }
+    let mut matches: Vec<&'static str> = COMMANDS
+        .iter()
+        .copied()
+        .filter(|command| command.starts_with(line))
+        .collect();
+    // A single exact command needs no suggestion.
+    if matches.len() == 1 && matches[0] == line {
+        return Vec::new();
+    }
+    matches.sort_unstable();
+    matches
+}
+
+fn command_hint(line: &str) -> Option<String> {
+    let matches = command_matches(line);
+    (!matches.is_empty()).then(|| format!("   {}", matches.join("   ")))
 }
 impl Highlighter for CommandCompleter {
     /// Colours the prompt without changing its width: the escapes travel
@@ -55,10 +119,110 @@ impl Highlighter for CommandCompleter {
         if prompt.is_empty() || !crate::statusbar::ansi_enabled() {
             return Cow::Borrowed(prompt);
         }
-        Cow::Owned(format!("\x1b[35m{prompt}\x1b[0m"))
+        Cow::Owned(format!("{}{prompt}\x1b[0m", crate::theme::current().prompt))
+    }
+
+    fn highlight_hint<'h>(&self, hint: &'h str) -> Cow<'h, str> {
+        if !crate::statusbar::ansi_enabled() {
+            return Cow::Borrowed(hint);
+        }
+        Cow::Owned(format!("{}{hint}\x1b[0m", crate::theme::current().dim))
     }
 }
 impl Validator for CommandCompleter {}
+
+/// One completion result: the byte offset where the replacement starts and
+/// the candidate strings. Shared by rustyline and the full-screen prompt.
+pub struct Completion {
+    pub start: usize,
+    pub candidates: Vec<String>,
+}
+
+/// Completes whatever word sits before the cursor: a slash command, one of its
+/// arguments, or a path. One implementation for both interfaces, so Tab means
+/// the same thing in `--classic` and in the full-screen shell.
+pub fn complete_line(before_cursor: &str) -> Completion {
+    if !before_cursor.starts_with('/') {
+        let (start, candidates) = path_candidates(before_cursor);
+        return Completion { start, candidates };
+    }
+    complete_command(before_cursor)
+}
+
+fn complete_command(before_cursor: &str) -> Completion {
+    for prefix in [
+        "/session export ",
+        "/session import ",
+        "/skills export ",
+        "/skills import ",
+        "/export ",
+        "/import ",
+    ] {
+        if let Some(rest) = before_cursor.strip_prefix(prefix) {
+            let (start, candidates) = path_candidates(rest);
+            return Completion {
+                start: prefix.len() + start,
+                candidates,
+            };
+        }
+    }
+    let (word, candidates): (&str, Vec<String>) =
+        if let Some(arg) = before_cursor.strip_prefix("/subagents ") {
+            (
+                arg,
+                std::iter::once("perm".to_owned())
+                    .chain(PermissionMode::ALL.into_iter().map(|mode| mode.to_string()))
+                    .collect(),
+            )
+        } else if let Some(arg) = before_cursor.strip_prefix("/session ") {
+            (arg, subcommands(SESSION_SUBCOMMANDS))
+        } else if before_cursor.starts_with("/session") {
+            return command_completion(before_cursor);
+        } else if let Some(arg) = before_cursor.strip_prefix("/skills ") {
+            (arg, subcommands(SKILLS_SUBCOMMANDS))
+        } else if let Some(arg) = before_cursor.strip_prefix("/skill ") {
+            (arg, skill_names())
+        } else if before_cursor.starts_with("/skills") || before_cursor.starts_with("/skill") {
+            return command_completion(before_cursor);
+        } else if let Some(arg) = before_cursor.strip_prefix("/theme ") {
+            (arg, subcommands(THEME_SUBCOMMANDS))
+        } else if let Some(arg) = before_cursor.strip_prefix("/think ") {
+            (arg, subcommands(&LEVELS))
+        } else if let Some(arg) = before_cursor.strip_prefix("/permissions ") {
+            (
+                arg,
+                PermissionMode::ALL
+                    .into_iter()
+                    .map(|mode| mode.to_string())
+                    .collect(),
+            )
+        } else {
+            return command_completion(before_cursor);
+        };
+    let start = before_cursor.len() - word.len();
+    Completion {
+        start,
+        candidates: candidates
+            .into_iter()
+            .filter(|candidate| candidate.starts_with(word))
+            .collect(),
+    }
+}
+
+fn subcommands(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+fn command_completion(before_cursor: &str) -> Completion {
+    Completion {
+        start: 0,
+        candidates: COMMANDS
+            .iter()
+            .filter(|command| command.starts_with(before_cursor))
+            .map(|command| (*command).to_owned())
+            .collect(),
+    }
+}
 
 impl Completer for CommandCompleter {
     type Candidate = Pair;
@@ -73,74 +237,16 @@ impl Completer for CommandCompleter {
         if !line.is_char_boundary(pos) {
             return Ok((pos, Vec::new()));
         }
-        let before_cursor = &line[..pos];
-        if !before_cursor.starts_with('/') {
-            return Ok(complete_paths(before_cursor));
-        }
-        let (prefix, candidates): (&str, Vec<String>) =
-            if let Some(arg) = before_cursor.strip_prefix("/subagents ") {
-                (
-                    arg,
-                    std::iter::once("perm".to_owned())
-                        .chain(PermissionMode::ALL.into_iter().map(|mode| mode.to_string()))
-                        .collect(),
-                )
-            } else if let Some(arg) = before_cursor.strip_prefix("/session ") {
-                (
-                    arg,
-                    SESSION_SUBCOMMANDS
-                        .iter()
-                        .map(|value| (*value).to_owned())
-                        .collect(),
-                )
-            } else if before_cursor.starts_with("/session") {
-                return Ok((
-                    0,
-                    COMMANDS
-                        .iter()
-                        .filter(|command| command.starts_with(before_cursor))
-                        .map(|command| Pair {
-                            display: (*command).to_owned(),
-                            replacement: (*command).to_owned(),
-                        })
-                        .collect(),
-                ));
-            } else if let Some(arg) = before_cursor.strip_prefix("/think ") {
-                (
-                    arg,
-                    LEVELS.iter().map(|value| (*value).to_owned()).collect(),
-                )
-            } else if let Some(arg) = before_cursor.strip_prefix("/permissions ") {
-                (
-                    arg,
-                    PermissionMode::ALL
-                        .into_iter()
-                        .map(|mode| mode.to_string())
-                        .collect(),
-                )
-            } else {
-                return Ok((
-                    0,
-                    COMMANDS
-                        .iter()
-                        .filter(|command| command.starts_with(before_cursor))
-                        .map(|command| Pair {
-                            display: (*command).to_owned(),
-                            replacement: (*command).to_owned(),
-                        })
-                        .collect(),
-                ));
-            };
-        let start = before_cursor.len() - prefix.len();
-        let pairs = candidates
+        let completion = complete_line(&line[..pos]);
+        let pairs = completion
+            .candidates
             .into_iter()
-            .filter(|candidate| candidate.starts_with(prefix))
             .map(|candidate| Pair {
                 display: candidate.clone(),
                 replacement: candidate,
             })
             .collect();
-        Ok((start, pairs))
+        Ok((completion.start, pairs))
     }
 }
 
@@ -149,7 +255,7 @@ impl Completer for CommandCompleter {
 /// Several matches that still share characters beyond what was typed are
 /// reduced to their common prefix, so a first Tab extends the fragment and a
 /// second Tab opens the candidate list.
-fn complete_paths(before_cursor: &str) -> (usize, Vec<Pair>) {
+pub fn path_candidates(before_cursor: &str) -> (usize, Vec<String>) {
     let char_boundary = before_cursor
         .char_indices()
         .rev()
@@ -195,22 +301,10 @@ fn complete_paths(before_cursor: &str) -> (usize, Vec<Pair>) {
     let names: Vec<String> = matches.iter().map(|(name, _)| name.clone()).collect();
     let common = common_prefix(&names);
     if names.len() > 1 && common.len() > prefix.len() {
-        return (
-            start,
-            vec![Pair {
-                display: common.clone(),
-                replacement: common,
-            }],
-        );
+        return (start, vec![common]);
     }
-    let pairs = matches
-        .into_iter()
-        .map(|(name, _)| Pair {
-            display: name.clone(),
-            replacement: name,
-        })
-        .collect();
-    (start, pairs)
+    let names = matches.into_iter().map(|(name, _)| name).collect();
+    (start, names)
 }
 
 fn split_fragment(fragment: &str) -> (String, String) {
@@ -308,6 +402,15 @@ pub fn editor() -> rustyline::Result<Session> {
         KeyEvent::ctrl('C'),
         EventHandler::Conditional(Box::new(CtrlCClearsLine)),
     );
+    // The command-list hint is informational; accepting it with Right would
+    // paste the whole list into the line, so Right only moves the cursor.
+    editor.bind_sequence(
+        KeyEvent(KeyCode::Right, Modifiers::NONE),
+        Cmd::Move(Movement::ForwardChar(1)),
+    );
+    // Ctrl+J inserts a newline, so a prompt can span several lines without a
+    // second editor mode; Enter still submits.
+    editor.bind_sequence(KeyEvent::ctrl('J'), Cmd::Insert(1, "\n".to_owned()));
     Ok(editor)
 }
 
@@ -360,7 +463,10 @@ mod tests {
         let colored = CommandCompleter.highlight_prompt(PROMPT, true);
         assert_eq!(visible_width(&colored), visible_width(PROMPT));
         if crate::statusbar::ansi_enabled() {
-            assert!(colored.starts_with("\x1b[35m"), "{colored:?}");
+            assert!(
+                colored.starts_with(crate::theme::current().prompt),
+                "{colored:?}"
+            );
             assert!(colored.ends_with("\x1b[0m"), "{colored:?}");
         } else {
             assert_eq!(colored, PROMPT);
@@ -376,6 +482,32 @@ mod tests {
         // An empty box keeps the reference's quit: fall through to the default
         // interrupt instead of clearing nothing.
         assert!(ctrl_c_command("   ").is_none());
+    }
+
+    #[test]
+    fn the_live_hint_lists_and_filters_slash_commands() {
+        assert_eq!(command_matches("/").len(), COMMANDS.len());
+        assert_eq!(command_matches("/h"), vec!["/help"]);
+        assert_eq!(
+            command_matches("/s"),
+            vec!["/session", "/skill", "/skills", "/subagents"]
+        );
+        assert!(command_matches("/x").is_empty());
+        // Arguments and ordinary text keep no menu.
+        assert!(command_matches("/think ").is_empty());
+        assert!(command_matches("hello").is_empty());
+        assert!(command_hint("/help").is_none());
+
+        let hint = command_hint("/").unwrap();
+        assert!(hint.starts_with("   /clear"), "{hint}");
+        assert!(hint.contains("/permissions"), "{hint}");
+        assert_eq!(command_hint("/h").unwrap().trim(), "/help");
+
+        // The hint only appears with the cursor at the end of the line.
+        let history = rustyline::history::DefaultHistory::new();
+        let context = Context::new(&history);
+        assert!(CommandCompleter.hint("/h", 2, &context).is_some());
+        assert!(CommandCompleter.hint("/h", 1, &context).is_none());
     }
 
     #[test]
@@ -483,6 +615,30 @@ mod tests {
             pairs[0].replacement,
             format!("records{}", std::path::MAIN_SEPARATOR)
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn complete_line_serves_the_full_screen_prompt_too() {
+        // The shell calls this same function, so Tab cannot drift from the
+        // classic REPL again.
+        let completion = complete_line("/the");
+        assert_eq!(completion.start, 0);
+        assert_eq!(completion.candidates, vec!["/theme"]);
+
+        let completion = complete_line("/theme at");
+        assert_eq!(completion.start, "/theme ".len());
+        assert_eq!(completion.candidates, vec!["atelier"]);
+
+        let dir = crate::test_support::temp_dir("ui-shared");
+        fs::write(dir.join("notes.md"), "").unwrap();
+        let line = format!("/export {}{}", dir.display(), std::path::MAIN_SEPARATOR);
+        let completion = complete_line(&line);
+        assert_eq!(
+            completion.start,
+            "/export ".len() + dir.display().to_string().len() + 1
+        );
+        assert_eq!(completion.candidates, vec!["notes.md"]);
         let _ = fs::remove_dir_all(dir);
     }
 

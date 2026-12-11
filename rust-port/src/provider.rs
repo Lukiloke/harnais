@@ -130,11 +130,19 @@ pub enum StreamEvent<'a> {
     Content(&'a str),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ChatResponse {
     pub content: String,
     pub reasoning: String,
     pub tool_calls: Vec<ToolCall>,
+    pub usage: Option<Usage>,
 }
 
 /// HTTP client for an OpenAI-compatible chat-completions endpoint.
@@ -142,6 +150,7 @@ pub struct ChatResponse {
 pub struct Provider {
     client: Client,
     config: Arc<RwLock<Config>>,
+    usage: Arc<std::sync::Mutex<Usage>>,
 }
 
 impl Provider {
@@ -159,6 +168,7 @@ impl Provider {
         Ok(Self {
             client,
             config: Arc::new(RwLock::new(config)),
+            usage: Arc::new(std::sync::Mutex::new(Usage::default())),
         })
     }
 
@@ -200,11 +210,26 @@ impl Provider {
 
         let endpoint = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
         let response = self.send_with_retries(&endpoint, &config.api_key, &body)?;
-        if stream {
-            parse_stream(response, &mut on_event)
+        let response = if stream {
+            parse_stream(response, &mut on_event)?
         } else {
-            parse_plain(response)
+            parse_plain(response)?
+        };
+        if let Some(usage) = response.usage {
+            if let Ok(mut total) = self.usage.lock() {
+                total.prompt_tokens = total.prompt_tokens.saturating_add(usage.prompt_tokens);
+                total.completion_tokens = total
+                    .completion_tokens
+                    .saturating_add(usage.completion_tokens);
+                total.total_tokens = total.total_tokens.saturating_add(usage.total_tokens);
+            }
         }
+        Ok(response)
+    }
+
+    /// Tokens reported by the provider since startup, summed over every request.
+    pub fn usage(&self) -> Usage {
+        self.usage.lock().map(|usage| *usage).unwrap_or_default()
     }
 }
 
@@ -335,6 +360,7 @@ fn response_from_payload(payload: CompletionPayload) -> Result<ChatResponse> {
         content: message.content.unwrap_or_default(),
         reasoning: message.reasoning_content.unwrap_or_default(),
         tool_calls: message.tool_calls.unwrap_or_default(),
+        usage: payload.usage.map(Usage::from),
     })
 }
 
@@ -360,6 +386,7 @@ fn parse_stream(
     let mut calls = std::collections::BTreeMap::<usize, GluedToolCall>::new();
     let mut error_event = false;
     let mut saw_event_data = false;
+    let mut usage = None;
     loop {
         line.clear();
         let bytes = reader
@@ -452,6 +479,9 @@ fn parse_stream(
             }
             .into());
         }
+        if let Some(event_usage) = chunk.usage {
+            usage = Some(Usage::from(event_usage));
+        }
         let Some(choice) = chunk.choices.unwrap_or_default().into_iter().next() else {
             continue;
         };
@@ -486,6 +516,7 @@ fn parse_stream(
         content,
         reasoning,
         tool_calls,
+        usage,
     })
 }
 
@@ -509,13 +540,59 @@ pub fn glue_tool_call(
 }
 
 pub fn tool_schemas() -> Vec<Value> {
-    vec![
+    tool_schemas_for(None)
+}
+
+/// Tool schemas offered to the model, optionally narrowed by a skill's
+/// `tools:` list. Passing `None` keeps the full built-in set.
+pub fn tool_schemas_for(allowed: Option<&[String]>) -> Vec<Value> {
+    let schemas = vec![
         json!({
             "type": "function",
             "function": {
                 "name": "bash",
                 "description": "Run a shell command and return its output.",
                 "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a text file with line numbers.",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["path"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Create or replace a text file.",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "Replace exactly one occurrence of old text with new text.",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["path", "old", "new"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "glob",
+                "description": "List files under the working directory matching a glob such as **/*.rs.",
+                "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "grep",
+                "description": "Search text files for a literal string.",
+                "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}
             }
         }),
         json!({
@@ -538,12 +615,49 @@ pub fn tool_schemas() -> Vec<Value> {
                 "parameters": {"type": "object", "properties": {}, "required": []}
             }
         }),
-    ]
+    ];
+    let Some(allowed) = allowed else {
+        return schemas;
+    };
+    schemas
+        .into_iter()
+        .filter(|schema| {
+            schema["function"]["name"]
+                .as_str()
+                .is_some_and(|name| allowed.iter().any(|allowed| allowed == name))
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
 struct CompletionPayload {
     choices: Vec<CompletionChoice>,
+    #[serde(default)]
+    usage: Option<UsageWire>,
+}
+
+#[derive(Deserialize)]
+struct UsageWire {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens: Option<u64>,
+    #[serde(default)]
+    total_tokens: Option<u64>,
+}
+
+impl From<UsageWire> for Usage {
+    fn from(value: UsageWire) -> Self {
+        let prompt = value.prompt_tokens.unwrap_or_default();
+        let completion = value.completion_tokens.unwrap_or_default();
+        Self {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            total_tokens: value
+                .total_tokens
+                .unwrap_or_else(|| prompt.saturating_add(completion)),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -569,6 +683,8 @@ struct StreamChunk {
     /// Some compatible providers report failures as an SSE event instead of an HTTP status.
     #[serde(default)]
     error: Option<Value>,
+    #[serde(default)]
+    usage: Option<UsageWire>,
 }
 
 #[derive(Deserialize)]
@@ -758,7 +874,10 @@ mod tests {
         assert_eq!(requests[0]["stream"], true);
         assert_eq!(requests[0]["reasoning_effort"], "high");
         assert_eq!(requests[0]["messages"][0]["role"], "user");
-        assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            requests[0]["tools"].as_array().unwrap().len(),
+            tool_schemas().len()
+        );
         let _ = std::fs::remove_dir_all(config_dir);
     }
 
@@ -989,5 +1108,29 @@ mod tests {
             serde_json::to_value(Message::assistant(Some("hi".into()), Vec::new())).unwrap();
         assert_eq!(plain["content"], "hi");
         assert!(plain.get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn provider_usage_is_reported_and_accumulated() {
+        let server = MockServer::start(vec![Reply {
+            status: 200,
+            content_type: "application/json",
+            body: json!({
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+            })
+            .to_string(),
+        }]);
+        let (config, dir) = make_config(&server.base_url, json!({}));
+        let provider = Provider::new(config).unwrap();
+        let response = provider
+            .complete(&[Message::user("hi")], &[], false, |_| {})
+            .unwrap();
+        assert_eq!(response.usage.unwrap().total_tokens, 14);
+        assert_eq!(provider.usage().prompt_tokens, 10);
+        assert_eq!(provider.usage().completion_tokens, 4);
+        assert_eq!(provider.usage().total_tokens, 14);
+        let _ = server.finish();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
