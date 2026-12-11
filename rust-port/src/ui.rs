@@ -38,17 +38,31 @@ const COMMANDS: &[&str] = &[
     "/permissions",
     "/subagents",
     "/session",
+    "/sessions",
     "/skills",
     "/skill",
     "/model",
     "/theme",
     "/cost",
     "/compact",
+    "/save",
+    "/resume",
+    "/export",
+    "/import",
 ];
 
-const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import"];
+const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import", "rename", "rm"];
 const THEME_SUBCOMMANDS: &[&str] = &["orbit", "atelier", "flux"];
-const SKILLS_SUBCOMMANDS: &[&str] = &["show", "rm", "export", "import"];
+const SKILLS_SUBCOMMANDS: &[&str] = &[
+    "show",
+    "rm",
+    "export",
+    "import",
+    "marketplace",
+    "catalog",
+    "scan",
+    "install",
+];
 
 /// Skill slugs are loaded after the editor helper type is defined, so the
 /// completer reads them from one process-wide registry instead of carrying a
@@ -490,7 +504,14 @@ mod tests {
         assert_eq!(command_matches("/h"), vec!["/help"]);
         assert_eq!(
             command_matches("/s"),
-            vec!["/session", "/skill", "/skills", "/subagents"]
+            vec![
+                "/save",
+                "/session",
+                "/sessions",
+                "/skill",
+                "/skills",
+                "/subagents"
+            ]
         );
         assert!(command_matches("/x").is_empty());
         // Arguments and ordinary text keep no menu.
@@ -541,7 +562,7 @@ mod tests {
                 .iter()
                 .map(|pair| pair.replacement.as_str())
                 .collect::<Vec<_>>(),
-            vec!["resume", "export", "import"]
+            vec!["resume", "export", "import", "rename", "rm"]
         );
         // A cursor in the middle of a command line completes only the prefix
         // it sits in and leaves the text after it in place.
@@ -640,6 +661,42 @@ mod tests {
         );
         assert_eq!(completion.candidates, vec!["notes.md"]);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn completion_offers_every_real_subcommand() {
+        for sub in crate::commands::SESSION_SUBCOMMANDS {
+            assert!(
+                SESSION_SUBCOMMANDS.contains(sub),
+                "/session completion misses {sub}"
+            );
+        }
+        for sub in crate::commands::SKILLS_SUBCOMMANDS {
+            assert!(
+                SKILLS_SUBCOMMANDS.contains(sub),
+                "/skills completion misses {sub}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_help_command_is_offered_by_completion() {
+        for part in crate::commands::HELP.split('\u{b7}') {
+            let token = part.split_whitespace().next().unwrap_or_default();
+            if token.starts_with('/') {
+                assert!(
+                    COMMANDS.contains(&token),
+                    "{token} is listed in HELP but completion does not know it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn completion_finds_commands_and_subcommands_that_exist() {
+        assert_eq!(complete_line("/sa").candidates, vec!["/save"]);
+        assert_eq!(complete_line("/session ren").candidates, vec!["rename"]);
+        assert_eq!(complete_line("/skills sc").candidates, vec!["scan"]);
     }
 
     #[test]

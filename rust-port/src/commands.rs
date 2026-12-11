@@ -75,10 +75,10 @@ pub const SKILLS_SUBCOMMANDS: &[&str] = &[
 
 /// `/session` subcommands accepted by both interfaces.
 #[cfg(test)]
-pub const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import", "rename"];
+pub const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import", "rename", "rm"];
 pub const MODEL_USAGE: &str = "usage: /model <name>";
 pub const THEME_USAGE: &str = "usage: /theme orbit|atelier|flux";
-pub const HELP: &str = "/exit quit · /clear screen · /continue resume · /model <name> · /theme orbit|atelier|flux · /cost · /compact · /think off|low|medium|high · /permissions allow|excluded|override · /subagents [status|perm|result|cancel] · /session resume|export|import|rename · /sessions [rm <n>] · /skills [show|rm|export|import|marketplace|catalog|scan|install] · /skill <name> [args] · /save [name] · /resume [name] · /export <file> · /import <file> · ↑↓ history · Tab complete";
+pub const HELP: &str = "/exit quit · /clear screen · /continue resume · /model <name> · /theme orbit|atelier|flux · /cost · /compact · /think off|low|medium|high · /permissions allow|excluded|override · /subagents [status|perm|result|cancel] · /session resume|export|import|rename|rm · /sessions [rm <n>] · /skills [show|rm|export|import|marketplace|catalog|scan|install] · /skill <name> [args] · /save [name] · /resume [name] · /export <file> · /import <file> · ↑↓ history · Tab complete";
 
 /// The argument of `keyword`, when the line is the keyword alone or followed
 /// by a space. Anything else (`/exported`) is ordinary chat text.
