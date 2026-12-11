@@ -2067,7 +2067,16 @@ impl App {
                     return;
                 }
                 let root = crate::skills::project_root(&self.directory);
-                match crate::skills::install_catalog(name, &root, true) {
+                let exists = root.join(&entry.name).exists();
+                if exists
+                    && self
+                        .screen
+                        .confirm_modal(&format!("replace existing skill '{}'?", entry.name))
+                        != Confirmation::Yes
+                {
+                    return;
+                }
+                match crate::skills::install_catalog(name, &root, report.is_dangerous(), exists) {
                     Ok((path, _)) => {
                         self.skills = SkillStore::discover(&self.directory);
                         self.screen.note(format!(

@@ -698,10 +698,15 @@ pub fn from_catalog(entry: &CatalogSkill) -> Skill {
     }
 }
 
-/// Installs a catalog skill after scanning it. A dangerous verdict needs
-/// `force`, so a marketplace click cannot silently install a remote-script
-/// skill.
-pub fn install_catalog(name: &str, root: &Path, force: bool) -> Result<(PathBuf, ScanReport)> {
+/// Installs a catalog skill after scanning it. `force` accepts a dangerous
+/// verdict; `replace` is a separate decision, so a second install cannot
+/// overwrite a skill the user edited without an explicit confirmation.
+pub fn install_catalog(
+    name: &str,
+    root: &Path,
+    force: bool,
+    replace: bool,
+) -> Result<(PathBuf, ScanReport)> {
     let entry =
         catalog_entry(name).with_context(|| format!("no marketplace skill named '{name}'"))?;
     let skill = from_catalog(&entry);
@@ -712,7 +717,12 @@ pub fn install_catalog(name: &str, root: &Path, force: bool) -> Result<(PathBuf,
             skill.name
         );
     }
-    let replace = root.join(&skill.name).exists();
+    if root.join(&skill.name).exists() && !replace {
+        bail!(
+            "a skill named '{}' already exists; confirm the replacement",
+            skill.name
+        );
+    }
     let path = install(&skill, root, replace)?;
     Ok((path, report))
 }
@@ -798,7 +808,7 @@ mod tests {
     #[test]
     fn catalog_skills_install_and_are_scanned() {
         let root = temp_dir("marketplace");
-        let (path, report) = install_catalog("rust-review", &root, false).unwrap();
+        let (path, report) = install_catalog("rust-review", &root, false, false).unwrap();
         assert!(path.is_file(), "{}", path.display());
         assert_eq!(report.verdict, Severity::Clean, "{report:?}");
         let text = fs::read_to_string(&path).unwrap();
@@ -934,6 +944,57 @@ mod tests {
         assert!(patterns.permits_command("cargo test"));
         assert!(!patterns.permits_command("rm -rf target"));
         assert!(patterns.allows_tool("bash"));
+    }
+
+    #[test]
+    fn reinstalling_a_catalog_skill_does_not_overwrite_it_silently() {
+        let root = temp_dir("skills-catalog-replace");
+        let (path, _) = install_catalog("rust-review", &root, false, false).unwrap();
+        fs::write(&path, "edited by hand").unwrap();
+        let second = install_catalog("rust-review", &root, false, false);
+        assert!(
+            second.is_err(),
+            "a second install silently replaced the local skill"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edited by hand");
+
+        // The explicit replacement path still works.
+        install_catalog("rust-review", &root, false, true).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("strict Rust reviewer"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_skill_tool_list_rejects_an_unknown_tool() {
+        let root = temp_dir("skills-unknown-tool");
+        let path = write_skill(
+            &root,
+            "review",
+            "---\nname: review\ntools: [bsh]\n---\nreview it\n",
+        );
+        let outcome = load_skill(&path);
+        assert!(outcome.is_err(), "an unknown tool name was accepted");
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains("unknown tool 'bsh'"), "{error}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_import_with_an_unknown_tool_is_rejected() {
+        let root = temp_dir("skills-unknown-import");
+        let path = root.join("skill.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"name":"review","tools":["bsh"],"prompt":"review"}"#,
+        )
+        .unwrap();
+        let outcome = read_import(&path);
+        assert!(outcome.is_err(), "an unknown tool name was imported");
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains("unknown tool 'bsh'"), "{error}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

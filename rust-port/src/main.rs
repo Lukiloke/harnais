@@ -1049,7 +1049,11 @@ fn handle_skills(
                 return;
             }
             let root = skills::project_root(directory);
-            match skills::install_catalog(rest, &root, true) {
+            let exists = root.join(&entry.name).exists();
+            if exists && !confirm(&format!("replace existing skill '{}'?", entry.name)) {
+                return;
+            }
+            match skills::install_catalog(rest, &root, report.is_dangerous(), exists) {
                 Ok((path, _)) => {
                     *store = SkillStore::discover(directory);
                     *active = None;

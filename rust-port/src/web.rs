@@ -477,11 +477,14 @@ fn route(
         ("POST", "/api/skills/install") => {
             let name = body["name"].as_str().unwrap_or_default();
             let force = body["force"].as_bool().unwrap_or(false);
+            // Replacing a skill the user may have edited is a separate decision
+            // from accepting a dangerous scan.
+            let replace = body["replace"].as_bool().unwrap_or(false);
             let root = {
                 let inner = shared.inner.lock().unwrap();
                 skills::project_root(&inner.directory)
             };
-            match skills::install_catalog(name, &root, force) {
+            match skills::install_catalog(name, &root, force, replace) {
                 Ok((path, report)) => {
                     {
                         let mut inner = shared.inner.lock().unwrap();
