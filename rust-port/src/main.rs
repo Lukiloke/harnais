@@ -78,12 +78,16 @@ fn run() -> Result<i32> {
     }
     if args.iter().any(|arg| arg == "--web") {
         args.retain(|arg| arg != "--web");
-        let port = match take_option(&mut args, "--web-port") {
-            Some(value) => match value.parse::<u16>() {
-                Ok(port) => port,
-                Err(_) => return usage_error(WEB_USAGE),
-            },
-            None => web::DEFAULT_PORT,
+        let port = if args.iter().any(|arg| arg == "--web-port") {
+            match take_option(&mut args, "--web-port") {
+                Some(value) => match value.parse::<u16>() {
+                    Ok(port) => port,
+                    Err(_) => return usage_error(WEB_USAGE),
+                },
+                None => return usage_error(WEB_USAGE),
+            }
+        } else {
+            web::DEFAULT_PORT
         };
         let resume = if args.iter().any(|arg| arg == "--resume") {
             Some(take_option(&mut args, "--resume"))
@@ -91,6 +95,11 @@ fn run() -> Result<i32> {
             None
         };
         return web::run(config, directory, resume, port);
+    }
+    // The option only means something with `--web`; silently ignoring it would
+    // start the terminal shell on the default port.
+    if args.iter().any(|arg| arg == "--web-port") {
+        return usage_error(WEB_USAGE);
     }
     if headless {
         let yes = args.iter().any(|arg| arg == "--yes");
