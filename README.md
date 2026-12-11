@@ -10,8 +10,9 @@ does not allow.
 ## Features
 
 - Full-screen three-pane interface (rail, transcript, activity) with three themes; `--classic` keeps the scrollback REPL with streamed Markdown
+- Local web interface (`--web`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser
 - Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
-- User skills: `SKILL.md` prompts with their own tool list, command patterns and import/export
+- User skills: `SKILL.md` prompts with their own tool list, command patterns, import/export, a built-in marketplace and a heuristic risk scan
 - Background subagents with their own permission policy, result lookup and cancellation
 - Progress-aware tool budget: repetition detection, wrap-up nudge, closing summary
 - Sessions that autosave, resume, rename, prune, export and import — working directory included
@@ -74,6 +75,8 @@ printf 'HARNESS_API_KEY=sk-...\n' > .env
 ```sh
 harnais                                                     # full-screen interface
 harnais --classic                                           # old scrollback REPL
+harnais --web                                               # local web interface on 127.0.0.1:7878
+harnais --web --web-port 9000                               # pick the port
 harnais --resume [name]                                     # reopen a session
 harnais --model gpt-5 --no-instructions                     # one-run overrides
 harnais --headless "fix the failing tests"                  # one-shot task
@@ -110,6 +113,16 @@ For pipes, tests and the previous look, `--classic` starts the scrollback REPL
 with rustyline input and the pinned status bar. The agent loop, tools,
 permissions and commands are the same in both interfaces.
 
+### Web interface
+
+`harnais --web` serves one page on `127.0.0.1` (port 7878 by default) and prints
+a URL with a random token; every route needs that token. The page has glass
+panels, rounded corners and the same three themes. It streams the answer, shows
+tool cards and approvals, and keeps a message queue: type while the agent works,
+then edit, reorder or delete a queued message before it is sent. `Ctrl+K` opens
+the skills drawer, where the marketplace installs a skill only after showing its
+heuristic scan. The server is loopback only and stops with `Ctrl+C`.
+
 ## Permissions
 
 Switch at runtime with `/permissions <mode>`; the choice is persisted to
@@ -127,7 +140,7 @@ boundary. Subagents get their own mode (`subagent_permissions`, default
 
 ## Slash commands
 
-`/permissions <mode>` · `/model <name>` · `/think <off|low|medium|high>` · `/cost` · `/compact` · `/subagents [perm <mode>|result <id>|cancel <id>]` · `/skills [show|rm|export|import]` · `/skill <name> [args]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions [rm <n>]` · `/session resume [name]|export <file>|import <file>|rename <name>` · `/help` · `/exit`
+`/permissions <mode>` · `/model <name>` · `/think <off|low|medium|high>` · `/cost` · `/compact` · `/subagents [perm <mode>|result <id>|cancel <id>]` · `/skills [show|rm|export|import|marketplace|scan <name>|install <name>]` · `/skill <name> [args]` · `/continue` · `/clear` · `/save [name]` · `/resume [name]` · `/sessions [rm <n>]` · `/session resume [name]|export <file>|import <file>|rename <name>` · `/help` · `/exit`
 
 `Tab` completes commands, their arguments, skill names and paths in both
 interfaces; `↑`/`↓` walk the history; `Ctrl+C` clears the line at the prompt, or
@@ -156,6 +169,13 @@ the model and `allow` narrows the commands the skill may run; a skill can only
 make the global policy stricter. `/skills export <name> <file>` and
 `/skills import <file>` move versioned JSON files; an imported skill is shown
 for review before use.
+
+`/skills marketplace` lists the built-in catalog (`rust-review`, `test-fixer`,
+`docs-writer`, `commit-helper`). `/skills scan <name>` prints a heuristic report
+(remote scripts, destructive commands, secrets, prompt injection) and
+`/skills install <name>` installs a catalog skill, asking first when the scan is
+dangerous. The scan is a warning, not an antivirus. The web drawer shows the same
+report for every installed and catalog skill.
 
 ## Sessions
 

@@ -60,6 +60,9 @@ comfort, **P3** later.
 | `tools:` narrows the tool schemas | A skill only sees the tools it lists (done) | Keeps a review skill away from `write_file` | Issue #1 (item 2) | — | — |
 | `allow:` / `permissions:` can only tighten | Command patterns and a stricter mode (done) | A skill cannot widen the global policy | Issue #1 (item 2) | — | — |
 | Import/export of versioned JSON | `/skills export <name> <file>`, `/skills import <file>` in both interfaces (done) | Share skills between machines and people | Issue #1 (item 3) | — | — |
+| Built-in marketplace | Four starter skills, `/skills marketplace`, install/remove/activate from the web drawer (done) | A new user has nothing to install from | Review | — | — |
+| Heuristic risk scan | Remote scripts, destructive commands, secrets and prompt injection, shown before install (done) | Installing a shared prompt is running someone else's instructions | Review | — | — |
+| Remote marketplace index | Optional `index.json` URL with the same scan gate and categories | The built-in catalog is small and offline | Review | M | Index schema; fetch with a timeout; signature decision |
 | In-app creation: `/skills new` | Guided creation of a skill and its prompt, with validation | Issue #1's first half is still manual file editing | Issue #1 | S/M | Frontmatter parser; `skills::install` |
 | In-app editing: `/skills edit` | Change description, tools, allow list and prompt; re-validate | Tools change often; hand-editing YAML is error prone | Issue #1 | M | `/skills new` |
 | Model-drafted skills | A tool or command lets the model propose a skill; the user reviews and accepts | The agent can capture a workflow it just performed | Issue #1 | L | `/skills new`; an approval modal that shows the whole prompt |
@@ -82,7 +85,22 @@ comfort, **P3** later.
 | Turn-finished bell/flash | Terminal bell or a visible marker when a long turn ends | The user looks away during long runs | Review | S | None |
 | Selectable text and copy | Mouse selection that copies instead of scrolling | Copying an answer or a command is a common need | Review | M | Mouse-mode policy; clipboard crate decision |
 
-## 4. Sessions and persistence
+## 4. Web interface
+
+| Item | What it does | Why it matters here | Source | Size | Prerequisites |
+|---|---|---|---|---|---|
+| Local glass UI with three themes | `--web` serves one page on loopback with a random token (done) | A modern surface without a framework or a new dependency | Review | — | — |
+| Streaming, tool cards, approvals | The same `TurnUi` events reach the browser (done) | The agent loop is shared, not forked | Code | — | — |
+| Message queue | Type while busy; edit, delete, reorder; auto-send next (done) | Competitors all queue; typing during a turn is common | Review | — | — |
+| Skills drawer with scan | Install/remove/activate and read the scan findings (done) | The marketplace needs a UI, not only commands | Review | — | — |
+| Queue in the TUI | Reuse the same queue semantics in the terminal shell | The web UI has it, the TUI does not | Review | S | Shared queue module |
+| Find in transcript and quote | `Ctrl+F`, quote a message into the composer | Long sessions need retrieval | Review | S | None |
+| Tool card collapse and copy | Keep the first lines, expand on click, copy the output | Output is long and currently always shown | Review | S | None |
+| Plan mode | Propose steps, block writes until the plan is approved | Pairs with the approval modal | Review | M | Plan state in the turn |
+| Diff review before a write | Show the pending edit and approve or reject it | Native writes are immediate | Review | M | Diff renderer; approval gate |
+| Model picker in the header | Switch model per session and persist it | The header only displays the model | Review | S | `/model` plumbing |
+
+## 5. Sessions and persistence
 
 | Item | What it does | Why it matters here | Source | Size | Prerequisites |
 |---|---|---|---|---|---|
@@ -94,7 +112,7 @@ comfort, **P3** later.
 | Resume restores the skill | A saved session remembers its active skill | Today resume clears the skill | Review | S | Skill name in `SessionSettings`; decide whether the prompt is re-read |
 | Archival/compaction on resume | Warn when a session is near the context limit and offer `/compact` | Long sessions fail at the provider with a 400 | Review | S/M | Token estimate |
 
-## 5. Providers and models
+## 6. Providers and models
 
 | Item | What it does | Why it matters here | Source | Size | Prerequisites |
 |---|---|---|---|---|---|
@@ -106,7 +124,7 @@ comfort, **P3** later.
 | Cost estimate | Price table per model, tokens × price | Usage exists but has no money value | Review | S/M | Pricing config |
 | Real-provider smoke test | One opt-in test against a real endpoint | Tests stop at a local stub today | Review | S | Owner-supplied key; CI secret decision |
 
-## 6. Safety and terminal robustness
+## 7. Safety and terminal robustness
 
 | Item | What it does | Why it matters here | Source | Size | Prerequisites |
 |---|---|---|---|---|---|
@@ -117,7 +135,7 @@ comfort, **P3** later.
 | Command audit log | Append every executed command and its decision to a local file | Useful after an autonomous run | Review | M | Log location and rotation decision |
 | Subagent approvals during a turn | Pump approvals while the main turn is running | Today a worker that needs approval waits for the turn to end | Review | S/M | Modal readable from the turn callback |
 
-## 7. Packaging and delivery
+## 8. Packaging and delivery
 
 | Item | What it does | Why it matters here | Source | Size | Prerequisites |
 |---|---|---|---|---|---|
@@ -127,7 +145,7 @@ comfort, **P3** later.
 | Installers | `cargo install`, MSI/winget, Homebrew, Linux packages | Distribution beyond copying a file | Review | L | Signed binaries; release naming |
 | `--version` in the status bar | Show the binary version in the rail | Bug reports then name the build | Review | S | None |
 
-## 8. Testing and verification
+## 9. Testing and verification
 
 | Item | What it does | Why it matters here | Source | Size | Prerequisites |
 |---|---|---|---|---|---|
@@ -174,3 +192,7 @@ comfort, **P3** later.
 - Sessions: autosave, resume, rename, prune, atomic writes, repair of a cut tool
   tail, export/import.
 - Safety: approval modal, always-approve, interrupt rollback of the turn.
+- Web interface: `--web`/`--web-port`, glass page, streaming, tool cards,
+  approvals, message queue with edit/delete/reorder, theme switch, skills drawer.
+- Skills: built-in marketplace, heuristic risk scan, `/skills
+  marketplace|scan|install` in both interfaces.
