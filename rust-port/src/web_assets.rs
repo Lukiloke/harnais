@@ -70,6 +70,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .msg.assistant{align-self:flex-start;background:var(--glass2);border-bottom-left-radius:6px}
 .msg.tool{align-self:stretch;max-width:100%;font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);background:color-mix(in srgb, var(--accent2) 8%, transparent)}
 .msg .who{display:block;font:600 10.5px/1 ui-sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.msg strong{font-weight:650;color:var(--text)}
+.msg em{font-style:italic}
+.msg code{padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.28);font:12.5px/1.5 ui-monospace,Consolas,monospace}
+.msg pre{margin:8px 0;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.3);overflow-x:auto;font:12.5px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
+.msg h3,.msg h4{margin:8px 0 4px;font-size:14px}
 .stream{padding:0 18px 8px;display:flex}
 .stream:empty{display:none}
 .stream .msg{max-width:88%}
@@ -267,6 +272,24 @@ function escapeHtml(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+// Renders the assistant's Markdown after escaping it, so the model cannot
+// inject HTML; only the markers below become tags.
+function formatAssistant(text) {
+  return String(text).split("```").map((chunk, index) => {
+    if (index % 2 === 1) return "<pre>" + escapeHtml(chunk.replace(/^[\w-]*\n?/, "")) + "</pre>";
+    let html = escapeHtml(chunk);
+    html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    html = html.replace(/^#### (.+)$/gm, "<h4>$1</h4>");
+    html = html.replace(/^### (.+)$/gm, "<h4>$1</h4>");
+    html = html.replace(/^## (.+)$/gm, "<h3>$1</h3>");
+    html = html.replace(/^# (.+)$/gm, "<h3>$1</h3>");
+    html = html.replace(/^[-*] (.+)$/gm, "• $1");
+    return html.replace(/\n/g, "<br>");
+  }).join("");
+}
+
 function nearBottom(el) {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 }
@@ -285,7 +308,8 @@ function render(state) {
   const stick = nearBottom(messages);
   messages.innerHTML = state.messages.map((message) => {
     const who = message.role === "user" ? "You" : message.role === "assistant" ? "harnais" : "tool";
-    return '<div class="msg ' + message.role + '"><span class="who">' + who + "</span>" + escapeHtml(message.text) + "</div>";
+    const text = message.role === "assistant" ? formatAssistant(message.text) : escapeHtml(message.text);
+    return '<div class="msg ' + message.role + '"><span class="who">' + who + "</span>" + text + "</div>";
   }).join("");
   if (state.current) {
     messages.innerHTML += '<div class="msg user"><span class="who">You · queued now</span>' + escapeHtml(state.current) + "</div>";
@@ -293,7 +317,7 @@ function render(state) {
   if (stick) messages.scrollTop = messages.scrollHeight;
 
   $("stream").innerHTML = state.stream
-    ? '<div class="msg assistant"><span class="who">harnais</span>' + escapeHtml(state.stream) + '<span class="cursor"></span></div>'
+    ? '<div class="msg assistant"><span class="who">harnais</span>' + formatAssistant(state.stream) + '<span class="cursor"></span></div>'
     : "";
   $("reasoning").textContent = state.reasoning ? "◌ " + state.reasoning : "";
   $("stop").hidden = !state.busy;

@@ -8,8 +8,15 @@
 use std::{
     io::{self, Stdout},
     path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicIsize, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+use pulldown_cmark::{Event as MdEvent, Options, Parser, Tag, TagEnd};
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -200,6 +207,7 @@ struct Screen {
     current: Option<usize>,
     reasoning: String,
     last_draw: Instant,
+    interrupt: Option<InterruptWatch>,
 }
 
 impl Screen {
@@ -241,6 +249,7 @@ impl Screen {
             current: None,
             reasoning: String::new(),
             last_draw: Instant::now(),
+            interrupt: None,
         })
     }
 
@@ -447,37 +456,19 @@ impl Screen {
         self.scroll = self.max_scroll;
     }
 
-    fn poll_during_turn(&mut self) {
-        while event::poll(Duration::from_millis(0)).unwrap_or(false) {
-            let Ok(event) = event::read() else {
-                break;
-            };
-            match event {
-                Event::Resize(_, _) => {
-                    let _ = self.draw();
-                }
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL)
-                    {
-                        agent::request_interrupt();
-                        self.meta.status = "interrupt requested…".to_owned();
-                        let _ = self.draw();
-                    }
-                }
-                Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollUp => {
-                        self.scroll_up(3);
-                        let _ = self.draw();
-                    }
-                    MouseEventKind::ScrollDown => {
-                        self.scroll_down(3);
-                        let _ = self.draw();
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
+    /// Applies a scroll request collected by the watcher while a turn runs.
+    fn apply_pending_scroll(&mut self) {
+        let Some(delta) = self.interrupt.as_ref().map(InterruptWatch::take_scroll) else {
+            return;
+        };
+        if delta == 0 {
+            return;
+        }
+        let delta = delta * 3;
+        if delta > 0 {
+            self.scroll_down(delta as usize);
+        } else {
+            self.scroll_up((-delta) as usize);
         }
     }
 
@@ -538,9 +529,77 @@ impl Drop for Screen {
     }
 }
 
+/// Reads keys while a turn runs. Ctrl+C must reach the agent during the answer;
+/// before, the key waited in the queue and the idle handler quit the app after
+/// the turn. Mouse scrolling is forwarded to the screen on the next draw.
+struct InterruptWatch {
+    stop: Arc<AtomicBool>,
+    scroll: Arc<AtomicIsize>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl InterruptWatch {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let scroll = Arc::new(AtomicIsize::new(0));
+        let flag = Arc::clone(&stop);
+        let pending = Arc::clone(&scroll);
+        let handle = std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match event::poll(Duration::from_millis(50)) {
+                    Ok(true) => {
+                        let Ok(event) = event::read() else {
+                            break;
+                        };
+                        match event {
+                            Event::Key(key)
+                                if key.kind == KeyEventKind::Press
+                                    && key.code == KeyCode::Char('c')
+                                    && key.modifiers.contains(KeyModifiers::CONTROL) =>
+                            {
+                                agent::request_interrupt();
+                            }
+                            Event::Mouse(mouse) => match mouse.kind {
+                                MouseEventKind::ScrollUp => {
+                                    pending.fetch_add(1, Ordering::Relaxed);
+                                }
+                                MouseEventKind::ScrollDown => {
+                                    pending.fetch_sub(1, Ordering::Relaxed);
+                                }
+                                _ => {}
+                            },
+                            _ => {}
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            stop,
+            scroll,
+            handle: Some(handle),
+        }
+    }
+
+    fn take_scroll(&self) -> isize {
+        self.scroll.swap(0, Ordering::Relaxed)
+    }
+}
+
+impl Drop for InterruptWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl TurnUi for Screen {
     fn begin(&mut self) {
-        self.poll_during_turn();
+        self.interrupt = Some(InterruptWatch::start());
         let index = self.entries.len();
         self.entries.push(Entry {
             role: Role::Assistant,
@@ -556,7 +615,7 @@ impl TurnUi for Screen {
     }
 
     fn stream(&mut self, event: StreamEvent<'_>, _started: Instant) {
-        self.poll_during_turn();
+        self.apply_pending_scroll();
         match event {
             StreamEvent::Reasoning(text) => {
                 // Reasoning is not mixed into the answer; it is shown as its
@@ -576,7 +635,7 @@ impl TurnUi for Screen {
     }
 
     fn finish(&mut self) {
-        self.poll_during_turn();
+        self.interrupt = None;
         let mut removed = false;
         let mut kept = None;
         if let Some(index) = self.current.take() {
@@ -613,7 +672,7 @@ impl TurnUi for Screen {
     }
 
     fn tool(&mut self, command: &str, output: &str) {
-        self.poll_during_turn();
+        self.apply_pending_scroll();
         self.entries.push(Entry {
             role: Role::Tool,
             command: command.to_owned(),
@@ -650,8 +709,12 @@ impl TurnUi for Screen {
     }
 
     fn confirm(&mut self, command: &str) -> Confirmation {
-        self.poll_during_turn();
-        self.confirm_modal(command)
+        // The modal reads its own keys; stop the turn watcher first so the two
+        // readers cannot steal each other's events, then resume it.
+        self.interrupt = None;
+        let answer = self.confirm_modal(command);
+        self.interrupt = Some(InterruptWatch::start());
+        answer
     }
 }
 
@@ -824,6 +887,149 @@ fn render_sidebar(
     );
 }
 
+/// Converts assistant Markdown into styled transcript lines. The ANSI renderer
+/// used by the classic REPL cannot be reused here: ratatui needs spans, not
+/// escape sequences, so the common constructs are mapped directly.
+fn markdown_lines(markdown: &str, palette: &Palette) -> Vec<Line<'static>> {
+    struct Writer {
+        lines: Vec<Line<'static>>,
+        spans: Vec<Span<'static>>,
+    }
+
+    impl Writer {
+        fn flush(&mut self) {
+            if !self.spans.is_empty() {
+                self.lines.push(Line::from(std::mem::take(&mut self.spans)));
+            }
+        }
+
+        fn blank(&mut self) {
+            self.flush();
+            if self.lines.last().is_some_and(|line| !line.spans.is_empty()) {
+                self.lines.push(Line::from(""));
+            }
+        }
+
+        fn push(&mut self, text: &str, style: Style) {
+            if !text.is_empty() {
+                self.spans.push(Span::styled(text.to_owned(), style));
+            }
+        }
+    }
+
+    let style = |bold: u32, italic: u32, strike: u32, code: bool, heading: bool| {
+        let mut style = Style::default().fg(if code { palette.muted } else { palette.text });
+        if heading {
+            style = style.fg(palette.accent).add_modifier(Modifier::BOLD);
+        }
+        if bold > 0 {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if italic > 0 {
+            style = style.add_modifier(Modifier::ITALIC);
+        }
+        if strike > 0 {
+            style = style.add_modifier(Modifier::CROSSED_OUT);
+        }
+        style
+    };
+
+    let mut writer = Writer {
+        lines: Vec::new(),
+        spans: Vec::new(),
+    };
+    let mut bold = 0u32;
+    let mut italic = 0u32;
+    let mut strike = 0u32;
+    let mut heading = false;
+    let mut code_block = false;
+    let mut list_depth = 0usize;
+    let mut link: Option<String> = None;
+    let parser = Parser::new_ext(
+        markdown,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    );
+    for event in parser {
+        match event {
+            MdEvent::Start(Tag::Strong) => bold += 1,
+            MdEvent::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
+            MdEvent::Start(Tag::Emphasis) => italic += 1,
+            MdEvent::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            MdEvent::Start(Tag::Strikethrough) => strike += 1,
+            MdEvent::End(TagEnd::Strikethrough) => strike = strike.saturating_sub(1),
+            MdEvent::Start(Tag::Heading { .. }) => heading = true,
+            MdEvent::End(TagEnd::Heading(_)) => {
+                heading = false;
+                writer.blank();
+            }
+            MdEvent::Start(Tag::CodeBlock(_)) => {
+                writer.flush();
+                code_block = true;
+            }
+            MdEvent::End(TagEnd::CodeBlock) => {
+                writer.flush();
+                code_block = false;
+                writer.blank();
+            }
+            MdEvent::Start(Tag::List(_)) => list_depth += 1,
+            MdEvent::End(TagEnd::List(_)) => {
+                list_depth = list_depth.saturating_sub(1);
+                writer.blank();
+            }
+            MdEvent::Start(Tag::Item) => {
+                writer.flush();
+                let marker = if list_depth > 1 { "    • " } else { "  • " };
+                writer.push(marker, Style::default().fg(palette.muted));
+            }
+            MdEvent::End(TagEnd::Item) => writer.flush(),
+            MdEvent::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.to_string()),
+            MdEvent::End(TagEnd::Link) => {
+                if let Some(url) = link.take() {
+                    writer.push(&format!(" ({url})"), Style::default().fg(palette.accent2));
+                }
+            }
+            MdEvent::End(TagEnd::Paragraph) => writer.blank(),
+            MdEvent::End(TagEnd::TableCell) => {
+                writer.push(" │ ", Style::default().fg(palette.muted));
+            }
+            MdEvent::End(TagEnd::TableRow) => writer.flush(),
+            MdEvent::Text(text) => {
+                let style = style(bold, italic, strike, code_block, heading);
+                if code_block {
+                    for (index, part) in text.split('\n').enumerate() {
+                        if index > 0 {
+                            writer.flush();
+                        }
+                        writer.push(part, style);
+                    }
+                } else {
+                    writer.push(&text, style);
+                }
+            }
+            MdEvent::Code(text) => {
+                let style = Style::default().fg(palette.code).bg(palette.raised);
+                writer.push(&text, style);
+            }
+            MdEvent::SoftBreak | MdEvent::HardBreak => writer.flush(),
+            MdEvent::Rule => {
+                writer.blank();
+                writer.push("────", Style::default().fg(palette.muted));
+                writer.blank();
+            }
+            _ => {}
+        }
+    }
+    writer.flush();
+    while writer
+        .lines
+        .last()
+        .is_some_and(|line| line.spans.is_empty())
+    {
+        writer.lines.pop();
+    }
+    writer.lines
+}
+
 /// The transcript lines, wrapped by the pane at the same width the scroll range
 /// uses. One source for what is drawn and how far it scrolls.
 fn transcript_lines(entries: &[Entry], palette: Palette) -> Vec<Line<'static>> {
@@ -853,16 +1059,23 @@ fn transcript_lines(entries: &[Entry], palette: Palette) -> Vec<Line<'static>> {
                 ),
             ])),
             Role::Assistant => {
-                for (index, text) in entry.text.lines().enumerate() {
+                let rendered = markdown_lines(&entry.text, &palette);
+                if rendered.is_empty() {
                     let mut spans = vec![Span::styled("  ".to_owned(), Style::default())];
-                    spans.push(Span::styled(
-                        text.to_owned(),
-                        Style::default().fg(palette.text),
-                    ));
-                    if index + 1 == entry.text.lines().count() && entry.streaming {
+                    if entry.streaming {
                         spans.push(Span::styled("▍", Style::default().fg(palette.accent)));
                     }
                     lines.push(Line::from(spans));
+                } else {
+                    let last = rendered.len() - 1;
+                    for (index, line) in rendered.into_iter().enumerate() {
+                        let mut spans = vec![Span::styled("  ".to_owned(), Style::default())];
+                        spans.extend(line.spans);
+                        if entry.streaming && index == last {
+                            spans.push(Span::styled("▍", Style::default().fg(palette.accent)));
+                        }
+                        lines.push(Line::from(spans));
+                    }
                 }
             }
             Role::Tool => {
@@ -2152,6 +2365,68 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain(lines: &[Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn span<'a>(lines: &'a [Line<'static>], needle: &str) -> &'a Span<'static> {
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content.contains(needle))
+            .unwrap_or_else(|| panic!("no span contains {needle:?}"))
+    }
+
+    #[test]
+    fn markdown_rendering_hides_inline_markers() {
+        let palette = palette(&theme::current());
+        let lines = markdown_lines("A **bold** item with `code` and *soft* text.", &palette);
+        let text = plain(&lines);
+        assert!(
+            text.contains("A bold item with code and soft text."),
+            "{text}"
+        );
+        assert!(!text.contains('*'), "{text}");
+        assert!(span(&lines, "bold")
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+        assert_eq!(span(&lines, "code").style.fg, Some(palette.code));
+        assert!(span(&lines, "soft")
+            .style
+            .add_modifier
+            .contains(Modifier::ITALIC));
+    }
+
+    #[test]
+    fn markdown_headings_lists_and_code_blocks_render() {
+        let palette = palette(&theme::current());
+        let lines = markdown_lines(
+            "# Title\n\n- first\n- second\n\n```rust\nlet x = 1;\n```",
+            &palette,
+        );
+        let text = plain(&lines);
+        assert!(text.contains("Title"), "{text}");
+        assert!(!text.contains('#'), "{text}");
+        assert!(text.contains("• first"), "{text}");
+        assert!(text.contains("• second"), "{text}");
+        assert!(text.contains("let x = 1;"), "{text}");
+        assert!(!text.contains("```"), "{text}");
+        assert!(span(&lines, "Title")
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+    }
 
     #[test]
     fn truncation_keeps_the_width_budget() {
