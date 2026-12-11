@@ -690,6 +690,10 @@ impl TurnUi for WebUi {
     fn finish(&mut self) {
         if let Ok(mut ui) = self.shared.ui.lock() {
             ui.status.clear();
+            // The finished text is in the transcript now; keeping the live
+            // buffer would show the same answer twice.
+            ui.stream.clear();
+            ui.reasoning.clear();
         }
         self.shared.bump();
     }

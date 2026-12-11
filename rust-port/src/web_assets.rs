@@ -57,12 +57,22 @@ button.chip{cursor:pointer}
 main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:0;flex:1}
 .chat{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .messages{padding:18px 18px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1}
+.messages[hidden]{display:none}
+.welcome{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:30px;gap:10px}
+.welcome[hidden]{display:none}
+.welcome h1{margin:0;font-size:clamp(26px,4vw,40px);letter-spacing:-.02em;background:linear-gradient(120deg,var(--text),var(--accent) 55%,var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.welcome p{margin:0;max-width:46ch;color:var(--muted);font-size:13.5px}
+.suggestions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:14px}
+.suggestions button{border:1px solid var(--stroke);background:var(--glass2);color:var(--text);border-radius:999px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
+.suggestions button:hover{border-color:var(--accent);transform:translateY(-1px)}
 .msg{max-width:88%;padding:11px 14px;border-radius:16px;border:1px solid var(--stroke);white-space:pre-wrap;word-break:break-word}
 .msg.user{align-self:flex-end;background:color-mix(in srgb, var(--accent) 16%, var(--glass2));border-bottom-right-radius:6px}
 .msg.assistant{align-self:flex-start;background:var(--glass2);border-bottom-left-radius:6px}
 .msg.tool{align-self:stretch;max-width:100%;font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);background:color-mix(in srgb, var(--accent2) 8%, transparent)}
 .msg .who{display:block;font:600 10.5px/1 ui-sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
-.stream{padding:0 18px 8px;white-space:pre-wrap;color:var(--text)}
+.stream{padding:0 18px 8px;display:flex}
+.stream:empty{display:none}
+.stream .msg{max-width:88%}
 .stream .cursor{display:inline-block;width:8px;height:16px;background:var(--accent);vertical-align:-2px;animation:blink 1s steps(2) infinite}
 @keyframes blink{50%{opacity:0}}
 .reasoning{padding:0 18px 8px;color:var(--muted);font-style:italic;font-size:13px;white-space:pre-wrap}
@@ -93,6 +103,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .panel .item{font-size:12.5px;color:var(--muted);padding:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .panel .empty{color:var(--muted);font-size:12.5px}
 .overlay{position:fixed;inset:0;background:rgba(3,6,14,.55);backdrop-filter:blur(6px);display:grid;place-items:center;z-index:20}
+.overlay[hidden],.drawer[hidden]{display:none}
 .modal{width:min(560px,92vw);padding:20px;border-radius:22px;background:var(--glass2);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45)}
 .modal h3{margin:0 0 10px;font-size:15px}
 .modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace}
@@ -139,6 +150,15 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
   </header>
   <main>
     <section class="chat glass">
+      <div class="welcome" id="welcome">
+        <h1>What should we build?</h1>
+        <p>harnais reads the repo, runs tools and keeps the transcript. Messages typed while it works wait in the queue, ready to edit.</p>
+        <div class="suggestions">
+          <button data-suggest="Explain the architecture of this project">Explain the architecture</button>
+          <button data-suggest="Find and fix a bug in this repository">Find a bug</button>
+          <button data-suggest="Write tests for the riskiest module">Write tests</button>
+        </div>
+      </div>
       <div class="messages" id="messages"></div>
       <div class="stream" id="stream"></div>
       <div class="reasoning" id="reasoning"></div>
@@ -174,7 +194,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 
 <div class="drawer" id="drawer" hidden>
   <h2>Skills</h2>
-  <p class="sub">Installed skills and the first-party marketplace. Every skill is scanned for risky commands before it can be installed.</p>
+  <p class="sub">Installed skills and the first-party marketplace. Every skill gets a heuristic scan for remote scripts, destructive commands, secrets and prompt injection before it can be installed — a warning, not an antivirus.</p>
   <div id="drawer-body"></div>
 </div>
 
@@ -215,6 +235,9 @@ function render(state) {
   $("cwd").title = state.meta.cwd;
 
   const messages = $("messages");
+  const hasContent = state.messages.length > 0 || state.current || state.stream;
+  messages.hidden = !hasContent;
+  $("welcome").hidden = hasContent;
   const stick = nearBottom(messages);
   messages.innerHTML = state.messages.map((message) => {
     const who = message.role === "user" ? "You" : message.role === "assistant" ? "harnais" : "tool";
@@ -225,7 +248,9 @@ function render(state) {
   }
   if (stick) messages.scrollTop = messages.scrollHeight;
 
-  $("stream").innerHTML = state.stream ? escapeHtml(state.stream) + '<span class="cursor"></span>' : "";
+  $("stream").innerHTML = state.stream
+    ? '<div class="msg assistant"><span class="who">harnais</span>' + escapeHtml(state.stream) + '<span class="cursor"></span></div>'
+    : "";
   $("reasoning").textContent = state.reasoning ? "◌ " + state.reasoning : "";
   $("stop").hidden = !state.busy;
   $("send").textContent = state.busy ? "Queue" : "Send";
@@ -366,6 +391,13 @@ $("queue").addEventListener("click", async (event) => {
   refresh(true);
 });
 
+$("welcome").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-suggest]");
+  if (!button) return;
+  $("input").value = button.dataset.suggest;
+  $("composer").requestSubmit();
+});
+
 $("skills-btn").addEventListener("click", () => openSkills());
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -405,7 +437,9 @@ function skillCard(skill, installed) {
   const actions = installed
     ? '<button class="btn" data-activate="' + escapeHtml(skill.name) + '">Use</button>' +
       '<button class="btn ghost" data-remove="' + escapeHtml(skill.name) + '">Remove</button>'
-    : '<button class="btn primary" data-install="' + escapeHtml(skill.name) + '">Install</button>';
+    : skill.installed
+      ? '<button class="btn ghost" disabled>Installed</button>'
+      : '<button class="btn primary" data-install="' + escapeHtml(skill.name) + '">Install</button>';
   return '<div class="skill"><div class="top"><span class="name">' + escapeHtml(skill.name) +
     '</span><span class="badge ' + escapeHtml(scan.verdict) + '">' + escapeHtml(scan.verdict) + "</span></div>" +
     '<div class="desc">' + escapeHtml(skill.description) + "</div>" +
