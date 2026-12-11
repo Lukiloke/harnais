@@ -1058,7 +1058,7 @@ fn handle_skills(
                 return;
             }
             let root = skills::project_root(directory);
-            let exists = root.join(&entry.name).exists();
+            let exists = root.join(entry.name).exists();
             if exists && !confirm(&format!("replace existing skill '{}'?", entry.name)) {
                 return;
             }

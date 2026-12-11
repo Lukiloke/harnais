@@ -61,6 +61,7 @@ pub const SKILL_USAGE: &str = "usage: /skill <name> [args] | /skill off";
 
 /// `/skills` subcommands accepted by both interfaces. `catalog` is an alias of
 /// `marketplace`; tests keep the usage strings in step with this list.
+#[cfg(test)]
 pub const SKILLS_SUBCOMMANDS: &[&str] = &[
     "show",
     "rm",
@@ -73,6 +74,7 @@ pub const SKILLS_SUBCOMMANDS: &[&str] = &[
 ];
 
 /// `/session` subcommands accepted by both interfaces.
+#[cfg(test)]
 pub const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import", "rename"];
 pub const MODEL_USAGE: &str = "usage: /model <name>";
 pub const THEME_USAGE: &str = "usage: /theme orbit|atelier|flux";

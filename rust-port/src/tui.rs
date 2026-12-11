@@ -2067,7 +2067,7 @@ impl App {
                     return;
                 }
                 let root = crate::skills::project_root(&self.directory);
-                let exists = root.join(&entry.name).exists();
+                let exists = root.join(entry.name).exists();
                 if exists
                     && self
                         .screen
