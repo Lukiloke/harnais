@@ -1944,6 +1944,11 @@ impl App {
             Some("rm") => self.screen.note(SKILLS_USAGE),
             Some(argument) if argument.starts_with("rm ") => {
                 let name = argument.trim_start_matches("rm ").trim().to_owned();
+                // Ask for a confirmation only when there is something to remove.
+                if self.skills.get(&name).is_none() {
+                    self.screen.note(format!("no skill named '{name}'"));
+                    return;
+                }
                 if self
                     .screen
                     .confirm_modal(&format!("remove skill '{name}'?"))

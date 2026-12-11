@@ -923,6 +923,7 @@ fn handle_skills(
         None => (argument, ""),
     };
     match sub {
+        "show" if rest.is_empty() => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
         "show" => match store.get(rest) {
             Some(skill) => {
                 println!("{}\n{}", skill.name, skill.description);
@@ -938,6 +939,7 @@ fn handle_skills(
             }
             None => println!("{DIM}no skill named '{rest}'\x1b[0m"),
         },
+        "rm" if rest.is_empty() => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
         "rm" => {
             let name = rest;
             if store.get(name).is_none() {
@@ -978,6 +980,7 @@ fn handle_skills(
                 Err(error) => println!("\x1b[31mcannot export skill: {error:#}\x1b[0m"),
             }
         }
+        "import" if rest.is_empty() => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
         "import" => {
             let source = match std::path::absolute(sessions::expand_user(rest)) {
                 Ok(source) => source,
@@ -1018,6 +1021,7 @@ fn handle_skills(
             }
             println!("{DIM}install one with /skills install <name>\x1b[0m");
         }
+        "scan" if rest.is_empty() => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
         "scan" => match store.get(rest) {
             Some(skill) => {
                 for line in skills::report_lines(&skills::scan(skill)) {
@@ -1026,6 +1030,7 @@ fn handle_skills(
             }
             None => println!("{DIM}no skill named '{rest}'\x1b[0m"),
         },
+        "install" if rest.is_empty() => println!("{DIM}{SKILLS_USAGE}\x1b[0m"),
         "install" => {
             let Some(entry) = skills::catalog_entry(rest) else {
                 println!("{DIM}no marketplace skill named '{rest}'\x1b[0m");
