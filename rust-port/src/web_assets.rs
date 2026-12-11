@@ -110,6 +110,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace}
 .modal .actions{display:flex;gap:10px;justify-content:flex-end}
 .modal .actions .btn.ghost{color:var(--text)}
+#confirm{z-index:40}
 .drawer{position:fixed;top:0;right:0;height:100%;width:min(520px,96vw);z-index:30;padding:18px;overflow-y:auto;background:var(--glass2);border-left:1px solid var(--stroke);backdrop-filter:blur(24px);box-shadow:-30px 0 80px rgba(0,0,0,.35)}
 .drawer h2{margin:0 0 4px;font-size:18px}
 .drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -218,6 +219,17 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
     <div class="actions">
       <button class="btn ghost" id="deny">Deny</button>
       <button class="btn primary" id="allow">Allow once</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="confirm" hidden>
+  <div class="modal">
+    <h3 id="confirm-title">Replace skill?</h3>
+    <pre id="confirm-text"></pre>
+    <div class="actions">
+      <button class="btn ghost" id="confirm-no">Cancel</button>
+      <button class="btn primary" id="confirm-yes">Replace</button>
     </div>
   </div>
 </div>
@@ -459,8 +471,33 @@ $("welcome").addEventListener("click", (event) => {
 
 $("drawer-close").addEventListener("click", () => { $("drawer").hidden = true; });
 $("skills-btn").addEventListener("click", () => openSkills());
+let pendingConfirm = null;
+
+function askConfirm(title, text) {
+  return new Promise((resolve) => {
+    $("confirm-title").textContent = title;
+    $("confirm-text").textContent = text;
+    $("confirm").hidden = false;
+    pendingConfirm = resolve;
+  });
+}
+
+function answerConfirm(value) {
+  const resolve = pendingConfirm;
+  pendingConfirm = null;
+  $("confirm").hidden = true;
+  if (resolve) resolve(value);
+}
+
+$("confirm-yes").addEventListener("click", () => answerConfirm(true));
+$("confirm-no").addEventListener("click", () => answerConfirm(false));
+
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
+    if (!$("confirm").hidden) {
+      answerConfirm(false);
+      return;
+    }
     $("drawer").hidden = true;
     editing = null;
     if (state) render(state);
@@ -499,12 +536,27 @@ function skillCard(skill, installed) {
       '<button class="btn ghost" data-remove="' + escapeHtml(skill.name) + '">Remove</button>'
     : skill.installed
       ? '<button class="btn ghost" disabled>Installed</button>'
-      : '<button class="btn primary" data-install="' + escapeHtml(skill.name) + '">Install</button>';
+      : skill.on_disk
+        ? '<button class="btn primary" data-replace="' + escapeHtml(skill.name) + '">Replace</button>'
+        : '<button class="btn primary" data-install="' + escapeHtml(skill.name) + '">Install</button>';
   return '<div class="skill"><div class="top"><span class="name">' + escapeHtml(skill.name) +
     '</span><span class="badge ' + escapeHtml(scan.verdict) + '">' + escapeHtml(scan.verdict) + "</span></div>" +
     '<div class="desc">' + escapeHtml(skill.description) + "</div>" +
     '<div class="meta">tools: ' + escapeHtml(skill.tools || "all") + "</div>" +
     '<div class="acts">' + actions + "</div>" + findings + "</div>";
+}
+
+async function replaceSkill(name) {
+  const scan = await api("/api/skills/scan", { name });
+  const dangerous = scan.verdict === "dangerous";
+  const ok = await askConfirm(
+    "Replace skill?",
+    "'" + name + "' already exists on disk" + (dangerous ? " and its scan is dangerous" : "") +
+      ". The marketplace copy will overwrite your local file. Continue?"
+  );
+  if (!ok) return false;
+  await api("/api/skills/install", { name, replace: true, force: dangerous });
+  return true;
 }
 
 $("drawer").addEventListener("click", async (event) => {
@@ -515,7 +567,19 @@ $("drawer").addEventListener("click", async (event) => {
       const name = button.dataset.install;
       const scan = await api("/api/skills/scan", { name });
       if (scan.verdict === "dangerous" && !confirm("This skill is flagged dangerous. Install anyway?")) return;
-      await api("/api/skills/install", { name, force: scan.verdict === "dangerous" });
+      try {
+        await api("/api/skills/install", { name, force: scan.verdict === "dangerous" });
+      } catch (error) {
+        // The directory can appear between the drawer render and the click;
+        // ask for the replacement instead of leaving the install stuck.
+        if (!String(error.message).includes("already exists")) throw error;
+        if (!(await replaceSkill(name))) return;
+      }
+      await openSkills();
+      refresh(true);
+    }
+    if (button.dataset.replace) {
+      if (!(await replaceSkill(button.dataset.replace))) return;
       await openSkills();
       refresh(true);
     }

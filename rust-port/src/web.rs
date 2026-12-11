@@ -13,7 +13,7 @@ use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -855,8 +855,16 @@ fn skills_json(shared: &Arc<Shared>) -> Value {
     let Ok(inner) = shared.inner.lock() else {
         return json!({"error": "skills unavailable"});
     };
-    let installed: Vec<Value> = inner
-        .skills
+    let project = skills::project_root(&inner.directory);
+    let active = inner.active_skill.as_ref().map(|skill| skill.name.as_str());
+    skills_payload(&inner.skills, &project, active)
+}
+
+/// Builds the drawer payload. `on_disk` is true when the project has a skill
+/// directory that does not load, so the page can offer an explicit replacement
+/// instead of an install that always fails with "already exists".
+fn skills_payload(store: &SkillStore, project: &Path, active: Option<&str>) -> Value {
+    let installed: Vec<Value> = store
         .list()
         .iter()
         .map(|skill| {
@@ -877,7 +885,8 @@ fn skills_json(shared: &Arc<Shared>) -> Value {
                 "name": entry.name,
                 "description": entry.description,
                 "tools": skill.tools_label(),
-                "installed": inner.skills.get(entry.name).is_some(),
+                "installed": store.get(entry.name).is_some(),
+                "on_disk": project.join(entry.name).exists(),
                 "scan": report_json(&skills::scan(&skill)),
             })
         })
@@ -885,7 +894,7 @@ fn skills_json(shared: &Arc<Shared>) -> Value {
     json!({
         "installed": installed,
         "catalog": catalog,
-        "active": inner.active_skill.as_ref().map(|skill| skill.name.clone()),
+        "active": active,
     })
 }
 
@@ -920,6 +929,79 @@ mod tests {
         assert!(!token_ok("abc123", "abc124"));
         assert!(!token_ok("abc123", "abc12"));
         assert!(!token_ok("abc123", ""));
+    }
+
+    fn config_file(dir: &Path) {
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://127.0.0.1:1/v1","model":"test","api_key":"x"}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_skill_directory_that_does_not_load_is_reported_on_disk() {
+        let dir = crate::test_support::temp_dir("web-on-disk");
+        let project = skills::project_root(&dir);
+        let skill = project.join("rust-review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: rust-review\ndescription: mine\ntools: [bsh]\n---\nlocal\n",
+        )
+        .unwrap();
+        let payload = skills_payload(&SkillStore::default(), &project, None);
+        let entry = payload["catalog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "rust-review")
+            .unwrap();
+        assert_eq!(entry["installed"], false);
+        assert_eq!(
+            entry["on_disk"], true,
+            "the page cannot offer a replacement without this flag"
+        );
+    }
+
+    #[test]
+    fn installing_over_a_present_skill_needs_an_explicit_replace() {
+        let dir = crate::test_support::temp_dir("web-replace");
+        config_file(&dir);
+        let project = skills::project_root(&dir);
+        let path = project.join("rust-review").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "---\nname: rust-review\ndescription: mine\ntools: [bsh]\n---\nLOCAL\n",
+        )
+        .unwrap();
+        let config = Config::discover(&dir).unwrap();
+        let shared = Arc::new(Shared::new(config, dir.clone(), None).unwrap());
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/skills/install",
+            &json!({"name": "rust-review"}),
+        );
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            std::fs::read_to_string(&path).unwrap().contains("LOCAL"),
+            "a refused install must keep the local file"
+        );
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/skills/install",
+            &json!({"name": "rust-review", "replace": true}),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            !std::fs::read_to_string(&path).unwrap().contains("LOCAL"),
+            "a confirmed replace must install the catalog copy"
+        );
     }
 
     #[test]
