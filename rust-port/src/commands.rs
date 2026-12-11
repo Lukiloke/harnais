@@ -56,12 +56,27 @@ pub const EXPORT_USAGE: &str = "usage: /export <file>";
 pub const IMPORT_USAGE: &str = "usage: /import <file>";
 pub const SESSION_USAGE: &str =
     "usage: /session resume [name] | export <file> | import <file> | rename <name> | rm <n> · autosaved every turn";
-pub const SKILLS_USAGE: &str =
-    "usage: /skills [show <name> | rm <name> | export <name> <file> | import <file>]";
+pub const SKILLS_USAGE: &str = "usage: /skills [show <name> | rm <name> | export <name> <file> | import <file> | marketplace | catalog | scan <name> | install <name>]";
 pub const SKILL_USAGE: &str = "usage: /skill <name> [args] | /skill off";
+
+/// `/skills` subcommands accepted by both interfaces. `catalog` is an alias of
+/// `marketplace`; tests keep the usage strings in step with this list.
+pub const SKILLS_SUBCOMMANDS: &[&str] = &[
+    "show",
+    "rm",
+    "export",
+    "import",
+    "marketplace",
+    "catalog",
+    "scan",
+    "install",
+];
+
+/// `/session` subcommands accepted by both interfaces.
+pub const SESSION_SUBCOMMANDS: &[&str] = &["resume", "export", "import", "rename"];
 pub const MODEL_USAGE: &str = "usage: /model <name>";
 pub const THEME_USAGE: &str = "usage: /theme orbit|atelier|flux";
-pub const HELP: &str = "/exit quit · /clear screen · /continue resume · /model <name> · /theme orbit|atelier|flux · /cost · /compact · /think off|low|medium|high · /permissions allow|excluded|override · /subagents · /session resume|export|import · /skills [show|rm|export|import] · /skill <name> [args] · /save [name] · /resume [name] · /sessions · /export <file> · /import <file> · ↑↓ history · Tab complete";
+pub const HELP: &str = "/exit quit · /clear screen · /continue resume · /model <name> · /theme orbit|atelier|flux · /cost · /compact · /think off|low|medium|high · /permissions allow|excluded|override · /subagents [status|perm|result|cancel] · /session resume|export|import|rename · /sessions [rm <n>] · /skills [show|rm|export|import|marketplace|catalog|scan|install] · /skill <name> [args] · /save [name] · /resume [name] · /export <file> · /import <file> · ↑↓ history · Tab complete";
 
 /// The argument of `keyword`, when the line is the keyword alone or followed
 /// by a space. Anything else (`/exported`) is ordinary chat text.
@@ -205,6 +220,30 @@ mod tests {
         );
         assert_eq!(parse("/export notes.json"), Command::Export("notes.json"));
         assert_eq!(parse("/import notes.json"), Command::Import("notes.json"));
+    }
+
+    #[test]
+    fn usage_and_help_list_every_skills_subcommand() {
+        for subcommand in SKILLS_SUBCOMMANDS {
+            assert!(
+                SKILLS_USAGE.contains(subcommand),
+                "SKILLS_USAGE misses '{subcommand}': {SKILLS_USAGE}"
+            );
+            assert!(
+                HELP.contains(subcommand),
+                "HELP misses '{subcommand}': {HELP}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_lists_every_session_subcommand() {
+        for subcommand in SESSION_SUBCOMMANDS {
+            assert!(
+                HELP.contains(subcommand),
+                "HELP misses '{subcommand}': {HELP}"
+            );
+        }
     }
 
     #[test]
