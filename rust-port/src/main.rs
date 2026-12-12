@@ -117,8 +117,11 @@ fn run() -> Result<i32> {
         return web::run(config, directory, resume, port, open);
     }
     args.retain(|arg| arg != "--tui");
-    // The port only means something for the web interface.
-    if args.iter().any(|arg| arg == "--web-port") {
+    // These options only mean something for the web interface.
+    if args
+        .iter()
+        .any(|arg| arg == "--web-port" || arg == "--no-open")
+    {
         return usage_error(WEB_USAGE);
     }
     let resume = if args.iter().any(|arg| arg == "--resume") {
@@ -1093,17 +1096,24 @@ fn handle_skills(
     let _ = cwd;
 }
 
+/// `/sessions rm <n>` passes `rm <n>`; `/session rm <n>` passes only `<n>`.
+fn session_index(argument: &str) -> Option<usize> {
+    let text = argument.trim();
+    let text = text.strip_prefix("rm").unwrap_or(text).trim();
+    text.parse().ok()
+}
+
 /// `/sessions rm <n>` and `/session rm <n>`.
 fn remove_session(argument: &str, store: &SessionStore, autosave_name: &mut Option<String>) {
-    let Some(number) = argument.trim().strip_prefix("rm") else {
-        println!("{DIM}{SESSION_USAGE}\x1b[0m");
+    let Some(index) = session_index(argument) else {
+        println!("{DIM}usage: /sessions rm <number from /sessions>\x1b[0m");
         return;
     };
     let found = store.list();
-    let index = number.trim().parse::<usize>().ok();
     let Some((_, name)) = index
-        .filter(|index| (1..=found.len().min(15)).contains(index))
-        .and_then(|index| found.get(index - 1))
+        .checked_sub(1)
+        .filter(|index| *index < found.len().min(15))
+        .and_then(|index| found.get(index))
     else {
         println!("{DIM}usage: /sessions rm <number from /sessions>\x1b[0m");
         return;
@@ -1171,6 +1181,15 @@ fn print_sessions(found: &[(SystemTime, String)]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_removal_accepts_both_command_forms() {
+        assert_eq!(session_index("rm 2"), Some(2));
+        assert_eq!(session_index("2"), Some(2));
+        assert_eq!(session_index(" rm 2 "), Some(2));
+        assert_eq!(session_index("rm"), None);
+        assert_eq!(session_index("two"), None);
+    }
 
     #[test]
     fn clearing_the_context_starts_a_fresh_autosave() {

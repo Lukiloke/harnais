@@ -2000,7 +2000,7 @@ impl App {
             self.remove_session(number.trim());
         } else if let Ok(number) = argument.trim().parse::<usize>() {
             let found = self.store.list();
-            if let Some((_, name)) = found.get(number.saturating_sub(1)) {
+            if let Some((_, name)) = number.checked_sub(1).and_then(|index| found.get(index)) {
                 let name = name.clone();
                 self.resume(&name);
             } else {
