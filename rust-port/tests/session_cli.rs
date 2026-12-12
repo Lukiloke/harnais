@@ -135,6 +135,15 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
     );
     assert!(!remove_sessions.join("trash.json").exists());
 
+    // `/session rm <n>` passes only the number; it must work too.
+    write_session(&remove_sessions, "trash2.json", "REMOVE-MARKER-2");
+    let (stdout, stderr) = run(&remove_home, &work, &[], "/session rm 1\ny\n/exit\n");
+    assert!(
+        stdout.contains("removed: trash2.json"),
+        "/session rm did not remove the chosen session.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(!remove_sessions.join("trash2.json").exists());
+
     // A startup resume must not let autosave pruning delete the active file,
     // even when 55 newer autosaves exist.
     let prune_home = root.join("prune-home");
@@ -169,5 +178,29 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
         "pruning kept {remaining} sessions; expected at most 50 autosaves plus current"
     );
 
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn web_only_options_are_rejected_with_the_terminal_shell() {
+    let root = scratch("usage-cli");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .args(["--tui", "--no-open"])
+        .current_dir(&work)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("HARNESS_API_KEY", "test-key")
+        .stdin(Stdio::null())
+        .output()
+        .expect("start harnais");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("usage: harnais"),
+        "--tui --no-open did not print the usage line: {stderr}"
+    );
     let _ = fs::remove_dir_all(root);
 }
