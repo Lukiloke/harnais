@@ -202,6 +202,10 @@ pub fn run(
     port: u16,
     open: bool,
 ) -> Result<i32> {
+    // A turn installs the handler later; install it now so Ctrl+C in this
+    // console stops the server even before the first prompt.
+    agent::install_interrupt_handler();
+    agent::exit_on_interrupt();
     let shared = Arc::new(Shared::new(config, directory, resume)?);
     let listener = TcpListener::bind(("127.0.0.1", port))
         .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
@@ -210,7 +214,8 @@ pub fn run(
     let url = format!("http://127.0.0.1:{}/?token={token}", address.port());
     println!("harnais web: {url}");
     println!("loopback only · Ctrl+C stops the server");
-    if open {
+    // The test harness sets this so a pty run cannot open a real browser.
+    if open && std::env::var_os("HARNATS_NO_BROWSER").is_none() {
         open_browser(&url);
     }
     for stream in listener.incoming() {
@@ -902,6 +907,14 @@ fn skills_payload(store: &SkillStore, project: &Path, active: Option<&str>) -> V
                 "description": skill.description,
                 "tools": skill.tools_label(),
                 "allow": skill.allow_label(),
+                "path": skill.path.display().to_string(),
+                "source": skill
+                    .path
+                    .parent()
+                    .and_then(|dir| dir.parent())
+                    .map(|root| root.display().to_string())
+                    .unwrap_or_default(),
+                "managed": skills::is_managed(&skill.path),
                 "scan": report_json(&skills::scan(skill)),
             })
         })

@@ -101,21 +101,58 @@ pub fn project_root(directory: &Path) -> PathBuf {
     directory.join(".harnais").join("skills")
 }
 
+/// Other agent tools that read the same `SKILL.md` layout. Their folders are
+/// read-only here: `remove` refuses a skill outside a `.harnais` root.
+const OTHER_USER_SKILL_DIRS: &[&str] = &[
+    ".claude/skills",
+    ".agents/skills",
+    ".codex/skills",
+    ".cursor/skills",
+    ".gemini/skills",
+    ".copilot/skills",
+];
+const OTHER_PROJECT_SKILL_DIRS: &[&str] = &[
+    ".claude/skills",
+    ".agents/skills",
+    ".codex/skills",
+    ".cursor/skills",
+    ".gemini/skills",
+    ".github/skills",
+];
+
+/// Directories searched for skills, least to most specific. Harnais roots come
+/// last so they win a name collision, and the project wins over the user.
+/// Claude Code, Codex, Cursor, Gemini CLI and Copilot use the same format.
+pub fn discovery_roots(directory: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(home) = home {
+        for dir in OTHER_USER_SKILL_DIRS {
+            roots.push(home.join(dir));
+        }
+        roots.push(home.join(".harnais").join("skills"));
+    }
+    if let Some(exe_dir) = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        roots.push(exe_dir.join(".harnais").join("skills"));
+    }
+    for dir in OTHER_PROJECT_SKILL_DIRS {
+        roots.push(directory.join(dir));
+    }
+    roots.push(directory.join(".harnais").join("skills"));
+    roots
+}
+
+/// True when the skill lives in a harnais folder, so this app may delete it.
+pub fn is_managed(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == ".harnais")
+}
+
 impl SkillStore {
     /// Loads user, executable-relative and project skills in that order.
     pub fn discover(directory: &Path) -> Self {
-        let mut roots = Vec::new();
-        if let Some(home) = home_dir() {
-            roots.push(home.join(".harnais").join("skills"));
-        }
-        if let Some(exe_dir) = env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        {
-            roots.push(exe_dir.join(".harnais").join("skills"));
-        }
-        roots.push(directory.join(".harnais").join("skills"));
-        Self::from_roots(&roots)
+        Self::from_roots(&discovery_roots(directory, home_dir().as_deref()))
     }
 
     fn from_roots(roots: &[PathBuf]) -> Self {
@@ -152,6 +189,9 @@ impl SkillStore {
             .context("skill path has no directory")?
             .to_path_buf();
         check_skill_dir(&dir)?;
+        if !is_managed(&dir) {
+            bail!("{} belongs to another app; remove it there", dir.display());
+        }
         fs::remove_dir_all(&dir).with_context(|| format!("cannot remove {}", dir.display()))?;
         self.skills.remove(&name);
         Ok(dir)
@@ -912,6 +952,35 @@ mod tests {
         let skill = store.get("review").unwrap();
         assert_eq!(skill.description, "project");
         assert_eq!(skill.prompt, "project prompt");
+    }
+
+    #[test]
+    fn discovery_roots_include_other_agent_tools() {
+        let root = temp_dir("skills-roots");
+        let home = root.join("home");
+        let project = root.join("project");
+        let roots = discovery_roots(&project, Some(&home));
+        assert!(roots.contains(&home.join(".claude").join("skills")));
+        assert!(roots.contains(&home.join(".agents").join("skills")));
+        assert!(roots.contains(&project.join(".claude").join("skills")));
+        assert!(roots.contains(&project.join(".github").join("skills")));
+        assert_eq!(roots.last(), Some(&project.join(".harnais").join("skills")));
+    }
+
+    #[test]
+    fn skills_from_other_agents_load_but_cannot_be_removed() {
+        let root = temp_dir("skills-other");
+        let claude = root.join(".claude").join("skills");
+        let path = write_skill(
+            &claude,
+            "review",
+            "---\nname: review\ndescription: claude\n---\nReview.\n",
+        );
+        let mut store = SkillStore::from_roots(&[claude]);
+        assert!(store.get("review").is_some());
+        assert!(!is_managed(&path));
+        assert!(store.remove("review").is_err());
+        assert!(path.is_file());
     }
 
     #[test]

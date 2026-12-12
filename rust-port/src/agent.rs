@@ -107,6 +107,25 @@ impl TurnUi for ConsoleUi {
 pub fn request_interrupt() {
     INTERRUPT.store(true, Ordering::SeqCst);
 }
+
+/// The web server has no turn input of its own: Ctrl+C in its console must
+/// stop the process, not only set the turn flag.
+static EXIT_ON_INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+pub fn exit_on_interrupt() {
+    EXIT_ON_INTERRUPT.store(true, Ordering::SeqCst);
+}
+
+pub fn install_interrupt_handler() {
+    HANDLER.call_once(|| {
+        let _ = ctrlc::set_handler(|| {
+            INTERRUPT.store(true, Ordering::SeqCst);
+            if EXIT_ON_INTERRUPT.load(Ordering::SeqCst) {
+                std::process::exit(0);
+            }
+        });
+    });
+}
 static HANDLER: std::sync::Once = std::sync::Once::new();
 /// Exact commands the user approved with `a` for the rest of this process.
 static ALWAYS: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
@@ -128,15 +147,6 @@ fn remember_approval(command: &str) {
             poisoned.into_inner().insert(command.to_owned());
         }
     }
-}
-
-/// Installs the Ctrl+C handler once. `ctrlc` allows a single handler per
-/// process, and it replaces the default termination behaviour, so it must be
-/// installed before the first turn rather than per turn.
-fn install_interrupt_handler() {
-    HANDLER.call_once(|| {
-        let _ = ctrlc::set_handler(|| INTERRUPT.store(true, Ordering::SeqCst));
-    });
 }
 
 /// Runs one interactive user turn, streaming the answer and executing requested tools.

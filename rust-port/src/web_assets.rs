@@ -45,7 +45,7 @@ body{
   backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%);
   box-shadow:0 18px 50px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08);
 }
-.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px}
+.bar{position:relative;z-index:60;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:.2px}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
 .tag{font-size:11px;text-transform:uppercase;letter-spacing:.14em;color:var(--muted)}
@@ -54,6 +54,21 @@ body{
 .chip.muted{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 select.chip{appearance:none;cursor:pointer}
 button.chip{cursor:pointer}
+.theme-picker{position:relative}
+.theme-btn{display:flex;align-items:center;gap:7px;padding:5px 10px;cursor:pointer}
+.theme-btn .caret{font-size:9px;color:var(--muted);margin-left:2px}
+.swatch{width:12px;height:12px;border-radius:50%;border:1px solid rgba(255,255,255,.35);display:inline-block;flex:none}
+.swatch.orbit{background:linear-gradient(135deg,#67e8f9,#a78bfa)}
+.swatch.atelier{background:linear-gradient(135deg,#aa5239,#6a704a)}
+.swatch.flux{background:linear-gradient(135deg,#aaff50,#5af0aa)}
+.theme-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:50;width:230px;padding:6px;border-radius:16px;background:color-mix(in srgb,var(--bg2) 94%,transparent);border:1px solid var(--stroke);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:2px}
+.theme-menu[hidden]{display:none}
+.theme-option{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:11px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.theme-option:hover,.theme-option[aria-selected="true"]{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.theme-option b{display:block;font-size:13px;font-weight:650}
+.theme-option small{display:block;color:var(--muted);font-size:11px}
+.theme-option .check{margin-left:auto;color:var(--accent);opacity:0;font-size:12px}
+.theme-option[aria-selected="true"] .check{opacity:1}
 main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:0;flex:1}
 .chat{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .messages{padding:18px 18px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1}
@@ -176,11 +191,16 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
     <div class="chips">
       <span class="chip" id="model">model</span>
       <span class="chip muted" id="cwd">cwd</span>
-      <select class="chip" id="theme" title="Theme">
-        <option value="orbit">Orbit</option>
-        <option value="atelier">Atelier</option>
-        <option value="flux">Flux</option>
-      </select>
+      <div class="theme-picker">
+        <button class="chip theme-btn" id="theme-btn" aria-haspopup="listbox" aria-expanded="false" title="Theme">
+          <span class="swatch orbit" id="theme-swatch"></span><span id="theme-name">Orbit</span><span class="caret">▾</span>
+        </button>
+        <div class="theme-menu" id="theme-menu" role="listbox" aria-label="Theme" hidden>
+          <button class="theme-option" role="option" data-theme="orbit" aria-selected="true"><span class="swatch orbit"></span><span><b>Orbit</b><small>Deep space, cyan</small></span><span class="check">✓</span></button>
+          <button class="theme-option" role="option" data-theme="atelier" aria-selected="false"><span class="swatch atelier"></span><span><b>Atelier</b><small>Warm paper, clay</small></span><span class="check">✓</span></button>
+          <button class="theme-option" role="option" data-theme="flux" aria-selected="false"><span class="swatch flux"></span><span><b>Flux</b><small>Phosphor green</small></span><span class="check">✓</span></button>
+        </div>
+      </div>
       <button class="chip" id="skills-btn" title="Skills (Ctrl+K)">Skills</button>
     </div>
   </header>
@@ -241,7 +261,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 
 <div class="drawer" id="drawer" hidden>
   <div class="drawer-head"><h2>Skills</h2><button class="icon" id="drawer-close" title="Close">✕</button></div>
-  <p class="sub">Installed skills and the first-party marketplace. Every skill gets a heuristic scan for remote scripts, destructive commands, secrets and prompt injection before it can be installed — a warning, not an antivirus.</p>
+  <p class="sub">Installed skills from harnais, Claude Code, Codex, Cursor, Gemini CLI and Copilot, plus the first-party marketplace. Skills from other apps are read-only here. Every skill gets a heuristic scan for remote scripts, destructive commands, secrets and prompt injection before it can be installed — a warning, not an antivirus.</p>
   <div id="drawer-body"></div>
 </div>
 
@@ -296,7 +316,7 @@ function nearBottom(el) {
 
 function render(state) {
   document.body.dataset.theme = state.meta.theme;
-  $("theme").value = state.meta.theme;
+  setTheme(state.meta.theme);
   $("model").textContent = state.meta.model;
   $("cwd").textContent = state.meta.cwd;
   $("cwd").title = state.meta.cwd;
@@ -440,9 +460,38 @@ $("stop").addEventListener("click", async () => {
   refresh(true);
 });
 
-$("theme").addEventListener("change", async (event) => {
-  await api("/api/theme", { name: event.target.value });
-  refresh(true);
+const THEMES = { orbit: "Orbit", atelier: "Atelier", flux: "Flux" };
+function setTheme(name) {
+  const slug = THEMES[name] ? name : "orbit";
+  $("theme-name").textContent = THEMES[slug];
+  $("theme-swatch").className = "swatch " + slug;
+  document.querySelectorAll(".theme-option").forEach((option) => {
+    option.setAttribute("aria-selected", String(option.dataset.theme === slug));
+  });
+}
+function closeThemeMenu() {
+  $("theme-menu").hidden = true;
+  $("theme-btn").setAttribute("aria-expanded", "false");
+}
+$("theme-btn").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("theme-menu");
+  menu.hidden = !menu.hidden;
+  $("theme-btn").setAttribute("aria-expanded", String(!menu.hidden));
+});
+$("theme-menu").addEventListener("click", async (event) => {
+  const option = event.target.closest("[data-theme]");
+  if (!option) return;
+  closeThemeMenu();
+  try {
+    await api("/api/theme", { name: option.dataset.theme });
+    await refresh(true);
+  } catch (error) {
+    $("hint").textContent = "Cannot change theme: " + error.message;
+  }
+});
+document.addEventListener("click", (event) => {
+  if (!$("theme-menu").hidden && !event.target.closest(".theme-picker")) closeThemeMenu();
 });
 
 $("allow").addEventListener("click", async () => {
@@ -517,7 +566,15 @@ $("confirm-yes").addEventListener("click", () => answerConfirm(true));
 $("confirm-no").addEventListener("click", () => answerConfirm(false));
 
 document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && state && state.busy) {
+    event.preventDefault();
+    api("/api/interrupt", {}).then(() => refresh(true)).catch((error) => {
+      $("hint").textContent = "Cannot stop: " + error.message;
+    });
+    return;
+  }
   if (event.key === "Escape") {
+    closeThemeMenu();
     if (!$("confirm").hidden) {
       answerConfirm(false);
       return;
@@ -535,6 +592,7 @@ document.addEventListener("keydown", (event) => {
 async function openSkills() {
   const drawer = $("drawer");
   drawer.hidden = false;
+  drawer.scrollTop = 0;
   $("drawer-body").innerHTML = '<div class="empty">Loading…</div>';
   try {
     const data = await api("/api/skills");
@@ -555,9 +613,12 @@ function skillCard(skill, installed) {
   const findings = scan.findings.length
     ? "<ul class='findings'>" + scan.findings.map((f) => "<li><b>" + escapeHtml(f.severity) + "</b> " + escapeHtml(f.rule) + ": " + escapeHtml(f.detail) + "</li>").join("") + "</ul>"
     : "";
+  const source = skill.source ? "<div class='meta'>from " + escapeHtml(skill.source) + "</div>" : "";
   const actions = installed
     ? '<button class="btn" data-activate="' + escapeHtml(skill.name) + '">Use</button>' +
-      '<button class="btn ghost" data-remove="' + escapeHtml(skill.name) + '">Remove</button>'
+      (skill.managed
+        ? '<button class="btn ghost" data-remove="' + escapeHtml(skill.name) + '">Remove</button>'
+        : '<span class="badge info">read-only</span>')
     : skill.installed
       ? '<button class="btn ghost" disabled>Installed</button>'
       : skill.on_disk
@@ -566,7 +627,7 @@ function skillCard(skill, installed) {
   return '<div class="skill"><div class="top"><span class="name">' + escapeHtml(skill.name) +
     '</span><span class="badge ' + escapeHtml(scan.verdict) + '">' + escapeHtml(scan.verdict) + "</span></div>" +
     '<div class="desc">' + escapeHtml(skill.description) + "</div>" +
-    '<div class="meta">tools: ' + escapeHtml(skill.tools || "all") + "</div>" +
+    '<div class="meta">tools: ' + escapeHtml(skill.tools || "all") + "</div>" + source +
     '<div class="acts">' + actions + "</div>" + findings + "</div>";
 }
 

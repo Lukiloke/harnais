@@ -12,7 +12,7 @@ does not allow.
 - Web interface by default (`harnais`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser; it opens the browser and prints the token URL
 - Terminal shell (`--tui`): full-screen three-pane interface (rail, transcript, activity) with three themes and Markdown answers; `--classic` keeps the scrollback REPL
 - Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
-- User skills: `SKILL.md` prompts with their own tool list, command patterns, import/export, a built-in marketplace and a heuristic risk scan
+- User skills: `SKILL.md` prompts with their own tool list, command patterns, import/export, a built-in marketplace and a heuristic risk scan; the same folders from Claude Code, Codex, Cursor, Gemini CLI and Copilot are read too
 - Background subagents with their own permission policy, result lookup and cancellation
 - Progress-aware tool budget: repetition detection, wrap-up nudge, closing summary
 - Sessions that autosave, resume, rename, prune, export and import — working directory included
@@ -170,7 +170,7 @@ You are a strict Rust reviewer...
 ```
 
 `/skills` lists them, `/skills show <name>` prints the prompt, `/skill <name>`
-activates one and `/skill off` clears it. `tools` filters the schemas offered to
+activates one and `/skill off` clears it. The web drawer and `/skills` also read the `SKILL.md` folders of Claude Code (`~/.claude/skills`, `.claude/skills`), Codex (`~/.agents/skills`, `.codex/skills`), Cursor, Gemini CLI and Copilot (`~/.copilot/skills`, `.github/skills`). Those folders are read-only: `/skills rm` refuses them and the web shows a read-only badge. `tools` filters the schemas offered to
 the model and `allow` narrows the commands the skill may run; a skill can only
 make the global policy stricter. `/skills export <name> <file>` and
 `/skills import <file>` move versioned JSON files; an imported skill is shown

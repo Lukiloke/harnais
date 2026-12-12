@@ -131,6 +131,87 @@ fn wait_for(capture: &Arc<Mutex<String>>, needle: &str, timeout: Duration) -> bo
 }
 
 #[test]
+fn no_args_starts_the_web_page_in_a_terminal() {
+    let work = scratch("web-work");
+    let home = scratch("web-home");
+    fs::write(
+        work.join("config.json"),
+        json!({
+            "base_url": "http://127.0.0.1:1/v1",
+            "model": "stub-model",
+            "api_key": "test-key",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("open pty");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_harnais"));
+    command.cwd(&work);
+    command.env("USERPROFILE", &home);
+    command.env("HOME", &home);
+    command.env("HARNESS_API_KEY", "test-key");
+    command.env("HARNATS_NO_BROWSER", "1");
+    let mut child = pair.slave.spawn_command(command).expect("spawn harnais");
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().expect("pty reader");
+    let writer = Arc::new(Mutex::new(pair.master.take_writer().expect("pty writer")));
+
+    let capture = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&capture);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => sink
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buffer[..read])),
+            }
+        }
+    });
+    let reply = Arc::clone(&writer);
+    let seen = Arc::clone(&capture);
+    thread::spawn(move || loop {
+        if seen.lock().unwrap().contains("\x1b[6n") {
+            send(&reply, b"\x1b[1;1R");
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+
+    assert!(
+        wait_for(
+            &capture,
+            "harnais web: http://127.0.0.1:",
+            Duration::from_secs(10)
+        ),
+        "no-argument start did not serve the web page: {:?}",
+        capture.lock().unwrap()
+    );
+    let output = capture.lock().unwrap().clone();
+    assert!(
+        output.contains("?token="),
+        "the URL has no token: {output:?}"
+    );
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the web server exited at once"
+    );
+    // A pty cannot raise a console control event, so the server is stopped
+    // directly; the Ctrl+C handler is installed for a real console.
+    let _ = child.kill();
+}
+
+#[test]
 fn ctrl_c_interrupts_the_answer_and_idle_ctrl_c_exits() {
     let stub = start_stub();
     let work = scratch("pty-work");
