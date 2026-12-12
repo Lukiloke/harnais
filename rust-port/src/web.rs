@@ -229,13 +229,22 @@ pub fn run(
     Ok(0)
 }
 
+/// Replaces the system opener. Tests point it at a script that records the
+/// URL, and a wrapper can redirect the browser.
+const OPEN_COMMAND_ENV: &str = "HARNATS_OPEN_COMMAND";
+
 /// Best effort: the URL is always printed, so a missing browser helper is not
 /// an error.
 fn open_browser(url: &str) {
+    if let Some(program) = std::env::var_os(OPEN_COMMAND_ENV) {
+        spawn_opener(program, url);
+        return;
+    }
     #[cfg(target_os = "windows")]
     let mut command = {
+        use std::os::windows::process::CommandExt;
         let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", "", url]);
+        command.raw_arg(windows_start_command(url));
         command
     };
     #[cfg(target_os = "macos")]
@@ -247,6 +256,47 @@ fn open_browser(url: &str) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = {
         let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    let _ = command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// `cmd` splits an unquoted argument at `=`, which cut the token from the
+/// URL and left the browser on a 401 page. Keep the URL quoted.
+#[cfg(target_os = "windows")]
+fn windows_start_command(url: &str) -> String {
+    format!("/C start \"\" \"{url}\"")
+}
+
+/// Runs an injected opener with the URL as its last argument. On Windows a
+/// `.cmd`/`.bat` script must go through `cmd /C`; an `.exe` runs directly.
+fn spawn_opener(program: std::ffi::OsString, url: &str) {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let script = Path::new(&program)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        if script {
+            let mut command = std::process::Command::new("cmd");
+            // Outer quotes make cmd keep the script path quoted; without them
+            // cmd strips the first quote and fails to find the script.
+            command.raw_arg(format!("/C \"\"{}\" \"{url}\"\"", program.display()));
+            command
+        } else {
+            let mut command = std::process::Command::new(&program);
+            command.arg(url);
+            command
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut command = {
+        let mut command = std::process::Command::new(&program);
         command.arg(url);
         command
     };
@@ -943,6 +993,17 @@ fn skills_payload(store: &SkillStore, project: &Path, active: Option<&str>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_windows_opener_keeps_the_url_quoted() {
+        let url = "http://127.0.0.1:7878/?token=abc123";
+        let line = windows_start_command(url);
+        assert!(
+            line.contains(&format!("\"{url}\"")),
+            "cmd would split the token from an unquoted URL: {line}"
+        );
+    }
 
     #[test]
     fn queue_edits_deletes_and_moves_in_place() {

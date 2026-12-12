@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -17,6 +17,9 @@ use std::{
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde_json::json;
+
+/// Both web tests bind the default port, so they must not run at once.
+static WEB_SERVER: Mutex<()> = Mutex::new(());
 
 fn scratch(prefix: &str) -> PathBuf {
     let nonce = SystemTime::now()
@@ -130,8 +133,135 @@ fn wait_for(capture: &Arc<Mutex<String>>, needle: &str, timeout: Duration) -> bo
     false
 }
 
+#[cfg(windows)]
+fn write_opener_script(dir: &Path) -> PathBuf {
+    let path = dir.join("opener.cmd");
+    fs::write(&path, "@echo off\r\necho %~1>\"%HARNATS_OPEN_LOG%\"\r\n").unwrap();
+    path
+}
+
+#[cfg(not(windows))]
+fn write_opener_script(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("opener.sh");
+    fs::write(
+        &path,
+        "#!/bin/sh\nprintf '%s' \"$1\" > \"$HARNATS_OPEN_LOG\"\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&path, permissions).unwrap();
+    path
+}
+
+/// The URL printed on the console, ending before the line break.
+fn served_url(capture: &str) -> Option<String> {
+    let marker = "harnais web: ";
+    let start = capture.find(marker)? + marker.len();
+    let rest = &capture[start..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '\u{1b}')
+        .unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+#[test]
+fn no_args_invokes_the_browser_opener_with_the_exact_url() {
+    let _web = WEB_SERVER.lock().unwrap_or_else(|error| error.into_inner());
+    let work = scratch("open-work");
+    let home = scratch("open-home");
+    fs::write(
+        work.join("config.json"),
+        json!({
+            "base_url": "http://127.0.0.1:1/v1",
+            "model": "stub-model",
+            "api_key": "test-key",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let log = work.join("opened.txt");
+    let script = write_opener_script(&work);
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("open pty");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_harnais"));
+    command.cwd(&work);
+    command.env("USERPROFILE", &home);
+    command.env("HOME", &home);
+    command.env("HARNESS_API_KEY", "test-key");
+    command.env("HARNATS_OPEN_COMMAND", &script);
+    command.env("HARNATS_OPEN_LOG", &log);
+    let mut child = pair.slave.spawn_command(command).expect("spawn harnais");
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().expect("pty reader");
+    let writer = Arc::new(Mutex::new(pair.master.take_writer().expect("pty writer")));
+
+    let capture = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&capture);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => sink
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buffer[..read])),
+            }
+        }
+    });
+    let reply = Arc::clone(&writer);
+    let seen = Arc::clone(&capture);
+    thread::spawn(move || loop {
+        if seen.lock().unwrap().contains("\x1b[6n") {
+            send(&reply, b"\x1b[1;1R");
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+
+    assert!(
+        wait_for(
+            &capture,
+            "harnais web: http://127.0.0.1:",
+            Duration::from_secs(10)
+        ),
+        "no-argument start did not serve the web page: {:?}",
+        capture.lock().unwrap()
+    );
+    let output = capture.lock().unwrap().clone();
+    let url = served_url(&output).expect("no URL in the console output");
+    assert!(url.contains("?token="), "the URL has no token: {url}");
+
+    let start = Instant::now();
+    let mut opened = String::new();
+    while start.elapsed() < Duration::from_secs(10) {
+        if let Ok(text) = fs::read_to_string(&log) {
+            if !text.trim().is_empty() {
+                opened = text.trim().to_string();
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        opened, url,
+        "the opener did not receive the served URL with its token"
+    );
+    let _ = child.kill();
+}
+
 #[test]
 fn no_args_starts_the_web_page_in_a_terminal() {
+    let _web = WEB_SERVER.lock().unwrap_or_else(|error| error.into_inner());
     let work = scratch("web-work");
     let home = scratch("web-home");
     fs::write(
