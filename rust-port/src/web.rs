@@ -200,17 +200,19 @@ pub fn run(
     directory: PathBuf,
     resume: Option<Option<String>>,
     port: u16,
+    open: bool,
 ) -> Result<i32> {
     let shared = Arc::new(Shared::new(config, directory, resume)?);
     let listener = TcpListener::bind(("127.0.0.1", port))
         .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
     let address = listener.local_addr()?;
     let token = random_token();
-    println!(
-        "harnais web: http://127.0.0.1:{}/?token={token}",
-        address.port()
-    );
+    let url = format!("http://127.0.0.1:{}/?token={token}", address.port());
+    println!("harnais web: {url}");
     println!("loopback only · Ctrl+C stops the server");
+    if open {
+        open_browser(&url);
+    }
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             continue;
@@ -220,6 +222,33 @@ pub fn run(
         thread::spawn(move || handle(stream, shared, token));
     }
     Ok(0)
+}
+
+/// Best effort: the URL is always printed, so a missing browser helper is not
+/// an error.
+fn open_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    let _ = command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn random_token() -> String {

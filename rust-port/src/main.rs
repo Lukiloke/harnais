@@ -76,8 +76,28 @@ fn run() -> Result<i32> {
     } else if args.iter().any(|arg| arg == "--model") {
         return usage_error(MODEL_USAGE);
     }
-    if args.iter().any(|arg| arg == "--web") {
+    if headless {
+        let yes = args.iter().any(|arg| arg == "--yes");
+        args.retain(|arg| arg != "--headless" && arg != "--yes");
+        if yes {
+            config = config.with_permissions(PermissionMode::Override);
+        }
+        return run_headless_cli(args, config);
+    }
+    let tui = args.iter().any(|arg| arg == "--tui" || arg == "--classic");
+    if args.iter().any(|arg| arg == "--web") && tui {
+        return usage_error(USAGE);
+    }
+    // The web page is the default in a terminal; a pipe keeps the scrollback
+    // REPL so scripts and tests still work. `--web` always serves the page.
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let web_requested = args
+        .iter()
+        .any(|arg| arg == "--web" || arg == "--web-port" || arg == "--no-open");
+    if !tui && (interactive || web_requested) {
         args.retain(|arg| arg != "--web");
+        let open = !args.iter().any(|arg| arg == "--no-open");
+        args.retain(|arg| arg != "--no-open");
         let port = if args.iter().any(|arg| arg == "--web-port") {
             match take_option(&mut args, "--web-port") {
                 Some(value) => match value.parse::<u16>() {
@@ -94,42 +114,34 @@ fn run() -> Result<i32> {
         } else {
             None
         };
-        return web::run(config, directory, resume, port);
+        return web::run(config, directory, resume, port, open);
     }
-    // The option only means something with `--web`; silently ignoring it would
-    // start the terminal shell on the default port.
+    args.retain(|arg| arg != "--tui");
+    // The port only means something for the web interface.
     if args.iter().any(|arg| arg == "--web-port") {
         return usage_error(WEB_USAGE);
     }
-    if headless {
-        let yes = args.iter().any(|arg| arg == "--yes");
-        args.retain(|arg| arg != "--headless" && arg != "--yes");
-        if yes {
-            config = config.with_permissions(PermissionMode::Override);
-        }
-        run_headless_cli(args, config)
+    let resume = if args.iter().any(|arg| arg == "--resume") {
+        Some(take_option(&mut args, "--resume"))
     } else {
-        let resume = if args.iter().any(|arg| arg == "--resume") {
-            Some(take_option(&mut args, "--resume"))
-        } else {
-            None
-        };
-        let classic = args.iter().any(|arg| arg == "--classic");
-        args.retain(|arg| arg != "--yes" && arg != "--classic");
-        // Keep the scrollback REPL for pipes, tests and `--classic`; a real
-        // terminal gets the full-screen shell by default.
-        if !classic && io::stdin().is_terminal() && io::stdout().is_terminal() {
-            tui::run(config, directory, resume)
-        } else {
-            run_interactive(config, directory, resume)
-        }
+        None
+    };
+    let classic = args.iter().any(|arg| arg == "--classic");
+    args.retain(|arg| arg != "--yes" && arg != "--classic");
+    // Keep the scrollback REPL for pipes, tests and `--classic`; a real
+    // terminal gets the full-screen shell.
+    if !classic && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        tui::run(config, directory, resume)
+    } else {
+        run_interactive(config, directory, resume)
     }
 }
 
 const HEADLESS_USAGE: &str =
     "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
-const WEB_USAGE: &str = "usage: harnais --web [--web-port N] [--resume [name]] [--model name]";
-const USAGE: &str = "usage: harnais [--resume [name]] [--model name] [--no-instructions] [--classic]\n       harnais --web [--web-port N] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+const WEB_USAGE: &str =
+    "usage: harnais [--web] [--web-port N] [--no-open] [--resume [name]] [--model name]";
+const USAGE: &str = "usage: harnais                     web interface on 127.0.0.1 (opens the browser)\n       harnais --tui [--classic] [--resume [name]] [--model name] [--no-instructions]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
 
 fn version_requested(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--headless")

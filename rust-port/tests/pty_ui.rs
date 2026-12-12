@@ -1,0 +1,245 @@
+//! Drives the real binary through a pseudo-terminal. The provider is a local
+//! stub that streams slowly on one prompt and answers a second prompt with
+//! Markdown, so the full-screen shell can be checked the way a user uses it.
+
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{Shutdown, TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use serde_json::json;
+
+fn scratch(prefix: &str) -> PathBuf {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("test-tmp")
+        .join(format!("{prefix}-{}-{nonce}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create scratch directory");
+    root
+}
+
+/// Minimal OpenAI-compatible server: slow stream for `SLOW-MARKER`, a Markdown
+/// answer for anything else.
+struct Stub {
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Stub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn start_stub() -> Stub {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub provider");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    thread::spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    thread::spawn(move || serve(stream));
+                }
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    });
+    Stub { port, stop }
+}
+
+fn serve(mut stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&chunk[..read]);
+        let text = String::from_utf8_lossy(&request).to_string();
+        if let Some(head) = text.find("\r\n\r\n") {
+            let headers = text[..head].to_ascii_lowercase();
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if request.len() >= head + 4 + length {
+                break;
+            }
+        }
+    }
+    let body = String::from_utf8_lossy(&request).to_string();
+    let _ = stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+    );
+    if body.contains("SLOW-MARKER") {
+        for index in 1..=40 {
+            send_text(&mut stream, &format!("word{index} **bold** and *soft* "));
+            thread::sleep(Duration::from_millis(120));
+        }
+    } else {
+        send_text(
+            &mut stream,
+            "SECOND **bold** and `code`\n```rust\nlet x = 1;\n```\nEND-MARKER",
+        );
+    }
+    let _ = stream.write_all(b"data: [DONE]\n\n");
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn send_text(stream: &mut TcpStream, text: &str) {
+    let payload = json!({ "choices": [{ "delta": { "content": text } }] });
+    let _ = write!(stream, "data: {payload}\n\n");
+    let _ = stream.flush();
+}
+
+fn send(writer: &Arc<Mutex<Box<dyn Write + Send>>>, bytes: &[u8]) {
+    let mut out = writer.lock().unwrap();
+    out.write_all(bytes).unwrap();
+    out.flush().unwrap();
+}
+
+fn wait_for(capture: &Arc<Mutex<String>>, needle: &str, timeout: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if capture.lock().unwrap().contains(needle) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn ctrl_c_interrupts_the_answer_and_idle_ctrl_c_exits() {
+    let stub = start_stub();
+    let work = scratch("pty-work");
+    let home = scratch("pty-home");
+    fs::write(
+        work.join("config.json"),
+        json!({
+            "base_url": format!("http://127.0.0.1:{}/v1", stub.port),
+            "model": "stub-model",
+            "api_key": "test-key",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("open pty");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_harnais"));
+    command.args(["--tui", "--no-instructions"]);
+    command.cwd(&work);
+    command.env("USERPROFILE", &home);
+    command.env("HOME", &home);
+    command.env("HARNESS_API_KEY", "test-key");
+    let mut child = pair.slave.spawn_command(command).expect("spawn harnais");
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().expect("pty reader");
+    let writer = Arc::new(Mutex::new(pair.master.take_writer().expect("pty writer")));
+
+    let capture = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&capture);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => sink
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buffer[..read])),
+            }
+        }
+    });
+
+    // ConPTY asks the terminal for the cursor position before it forwards the
+    // child's output. A real terminal answers; this test must answer too, and
+    // the question can arrive late when the machine is busy.
+    let reply = Arc::clone(&writer);
+    let seen = Arc::clone(&capture);
+    thread::spawn(move || loop {
+        if seen.lock().unwrap().contains("\x1b[6n") {
+            send(&reply, b"\x1b[1;1R");
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+    // The shell needs a moment to enter the alternate screen and draw.
+    thread::sleep(Duration::from_millis(2500));
+    send(&writer, b"SLOW-MARKER\r");
+    assert!(
+        wait_for(&capture, "word1", Duration::from_secs(8)),
+        "the slow answer never started: {:?}",
+        capture.lock().unwrap()
+    );
+
+    // Ctrl+C while the answer is still streaming.
+    send(&writer, &[3]);
+    assert!(
+        wait_for(&capture, "interrupted", Duration::from_secs(8)),
+        "Ctrl+C did not cancel the turn: {:?}",
+        capture.lock().unwrap()
+    );
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the app exited after the interrupt"
+    );
+
+    // The app must accept a second prompt and answer it.
+    send(&writer, b"second\r");
+    assert!(
+        wait_for(&capture, "END-MARKER", Duration::from_secs(10)),
+        "the second prompt was not answered: {:?}",
+        capture.lock().unwrap()
+    );
+
+    let output = capture.lock().unwrap().clone();
+    assert!(output.contains("SECOND"), "missing answer: {output:?}");
+    assert!(
+        output.contains("let x = 1;"),
+        "missing code block: {output:?}"
+    );
+    assert!(!output.contains("**"), "raw bold marker leaked: {output:?}");
+    assert!(!output.contains("```"), "raw code fence leaked: {output:?}");
+
+    // Ctrl+C at the idle prompt leaves the shell.
+    send(&writer, &[3]);
+    let start = Instant::now();
+    let mut exited = false;
+    while start.elapsed() < Duration::from_secs(8) {
+        if child.try_wait().unwrap().is_some() {
+            exited = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(exited, "Ctrl+C at the prompt did not exit the shell");
+}

@@ -1,6 +1,6 @@
 # BETA - hArnaïs
 
-A minimal terminal AI coding agent in Rust: one binary, no runtime, no framework.
+A minimal AI coding agent in Rust: one binary, no runtime, no framework. The web page is the default interface; the terminal shell is one flag away.
 You talk to an OpenAI-compatible model; it runs a tool loop against your shell,
 spawns background subagents, and asks before doing anything your permission mode
 does not allow.
@@ -9,8 +9,8 @@ does not allow.
 
 ## Features
 
-- Full-screen three-pane interface (rail, transcript, activity) with three themes; `--classic` keeps the scrollback REPL with streamed Markdown
-- Local web interface (`--web`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser
+- Web interface by default (`harnais`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser; it opens the browser and prints the token URL
+- Terminal shell (`--tui`): full-screen three-pane interface (rail, transcript, activity) with three themes and Markdown answers; `--classic` keeps the scrollback REPL
 - Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
 - User skills: `SKILL.md` prompts with their own tool list, command patterns, import/export, a built-in marketplace and a heuristic risk scan
 - Background subagents with their own permission policy, result lookup and cancellation
@@ -73,10 +73,12 @@ printf 'HARNESS_API_KEY=sk-...\n' > .env
 ## Run
 
 ```sh
-harnais                                                     # full-screen interface
+harnais                                                     # web interface (default, opens the browser)
+harnais --tui                                               # full-screen terminal shell
 harnais --classic                                           # old scrollback REPL
-harnais --web                                               # local web interface on 127.0.0.1:7878
+harnais --web                                               # web interface (alias of the default)
 harnais --web --web-port 9000                               # pick the port
+harnais --no-open                                           # web interface without opening a browser
 harnais --resume [name]                                     # reopen a session
 harnais --model gpt-5 --no-instructions                     # one-run overrides
 harnais --headless "fix the failing tests"                  # one-shot task
@@ -91,7 +93,11 @@ with status 2, provider failures with status 1.
 
 ## Interface
 
-The default interface fills the terminal and has three panes:
+The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser. `--tui` starts the terminal shell instead. In a pipe, `harnais` keeps the scrollback REPL.
+
+### Terminal shell (`--tui`)
+
+The terminal shell fills the screen and has three panes:
 
 - **Harnais rail** (left): theme, sessions, context (model, directory, skill,
   thinking level) and discovered skills.
@@ -106,8 +112,8 @@ to `config.json`. `Tab` completes commands, their arguments, skill names and
 paths. `Ctrl+C` clears the input, or interrupts the running turn. `Ctrl+Q`,
 `Ctrl+D` and `/exit` leave the interface and restore the terminal.
 
-The transcript shows answers as plain text; Markdown rendering is available in
-`--classic` and is on the [roadmap](FEATURES.md).
+The transcript renders Markdown: bold, italics, inline code, fenced code
+blocks, headings, lists and links.
 
 For pipes, tests and the previous look, `--classic` starts the scrollback REPL
 with rustyline input and the pinned status bar. The agent loop, tools,
@@ -115,7 +121,7 @@ permissions and commands are the same in both interfaces.
 
 ### Web interface
 
-`harnais --web` serves one page on `127.0.0.1` (port 7878 by default) and prints
+`harnais` (or `harnais --web`) serves one page on `127.0.0.1` (port 7878 by default) and prints
 a URL with a random token; every route needs that token. The page has glass
 panels, rounded corners and the same three themes. It streams the answer, shows
 tool cards and approvals, and keeps a message queue: type while the agent works,
