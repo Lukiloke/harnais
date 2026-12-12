@@ -88,13 +88,9 @@ fn run() -> Result<i32> {
     if args.iter().any(|arg| arg == "--web") && tui {
         return usage_error(USAGE);
     }
-    // The web page is the default in a terminal; a pipe keeps the scrollback
-    // REPL so scripts and tests still work. `--web` always serves the page.
-    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let web_requested = args
-        .iter()
-        .any(|arg| arg == "--web" || arg == "--web-port" || arg == "--no-open");
-    if !tui && (interactive || web_requested) {
+    // The web page is the default for every launch, with or without a console
+    // or a terminal. The scrollback REPL is opt-in with `--classic`.
+    if !tui {
         args.retain(|arg| arg != "--web");
         let open = !args.iter().any(|arg| arg == "--no-open");
         args.retain(|arg| arg != "--no-open");

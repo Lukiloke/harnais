@@ -93,7 +93,7 @@ with status 2, provider failures with status 1.
 
 ## Interface
 
-The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser. `--tui` starts the terminal shell instead. In a pipe, `harnais` keeps the scrollback REPL.
+The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
 
 ### Terminal shell (`--tui`)
 

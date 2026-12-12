@@ -8,6 +8,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -101,7 +103,7 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
     let (stdout, stderr) = run(
         &home,
         &work,
-        &["--resume", "keepme"],
+        &["--classic", "--resume", "keepme"],
         "/session rename renamed\n/exit\n",
     );
     assert!(
@@ -117,7 +119,12 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
         "the old session file survived the rename"
     );
 
-    let (stdout, stderr) = run(&home, &work, &["--resume", "renamed"], "/exit\n");
+    let (stdout, stderr) = run(
+        &home,
+        &work,
+        &["--classic", "--resume", "renamed"],
+        "/exit\n",
+    );
     assert!(
         stdout.contains("resumed: renamed.json (2 messages)"),
         "--resume renamed did not reload the renamed file.\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -128,7 +135,12 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
     write_config(&work, &remove_home);
     let remove_sessions = remove_home.join(".harnais").join("sessions");
     write_session(&remove_sessions, "trash.json", "REMOVE-MARKER");
-    let (stdout, stderr) = run(&remove_home, &work, &[], "/sessions rm 1\ny\n/exit\n");
+    let (stdout, stderr) = run(
+        &remove_home,
+        &work,
+        &["--classic"],
+        "/sessions rm 1\ny\n/exit\n",
+    );
     assert!(
         stdout.contains("removed: trash.json"),
         "/sessions rm did not remove the chosen session.\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -137,7 +149,12 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
 
     // `/session rm <n>` passes only the number; it must work too.
     write_session(&remove_sessions, "trash2.json", "REMOVE-MARKER-2");
-    let (stdout, stderr) = run(&remove_home, &work, &[], "/session rm 1\ny\n/exit\n");
+    let (stdout, stderr) = run(
+        &remove_home,
+        &work,
+        &["--classic"],
+        "/session rm 1\ny\n/exit\n",
+    );
     assert!(
         stdout.contains("removed: trash2.json"),
         "/session rm did not remove the chosen session.\nstdout:\n{stdout}\nstderr:\n{stderr}"
@@ -161,7 +178,7 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
     let (stdout, stderr) = run(
         &prune_home,
         &work,
-        &["--resume", "autosave-active"],
+        &["--classic", "--resume", "autosave-active"],
         "/exit\n",
     );
     assert!(
@@ -178,6 +195,130 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
         "pruning kept {remaining} sessions; expected at most 50 autosaves plus current"
     );
 
+    let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_detached_launch_serves_the_web_page_and_calls_the_opener() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    use std::os::windows::process::CommandExt;
+
+    let root = scratch("detached-web");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let log = work.join("opened.txt");
+    let script = work.join("opener.cmd");
+    fs::write(&script, "@echo off\r\necho %~1>\"%HARNATS_OPEN_LOG%\"\r\n").unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .current_dir(&work)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("HARNESS_API_KEY", "test-key")
+        .env("HARNATS_OPEN_COMMAND", &script)
+        .env("HARNATS_OPEN_LOG", &log)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // CREATE_NO_WINDOW: the child has no console at all.
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .expect("start harnais");
+    let mut child_stdout = child.stdout.take().unwrap();
+    let mut child_stderr = child.stderr.take().unwrap();
+    let output = Arc::new(Mutex::new(String::new()));
+    let errors = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&output);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = child_stdout.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+    });
+    let sink = Arc::clone(&errors);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = child_stderr.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut url = String::new();
+    while Instant::now() < deadline {
+        let text = output.lock().unwrap().clone();
+        if let Some(start) = text.find("harnais web: ") {
+            let rest = &text[start + "harnais web: ".len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '\u{1b}')
+                .unwrap_or(rest.len());
+            if !rest[..end].is_empty() {
+                url = rest[..end].to_string();
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let diagnostics = format!(
+        "stdout:\n{}\nstderr:\n{}",
+        output.lock().unwrap(),
+        errors.lock().unwrap()
+    );
+    if url.is_empty() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a detached launch did not serve the web page. {diagnostics}");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut opened = String::new();
+    while Instant::now() < deadline {
+        if let Ok(text) = fs::read_to_string(&log) {
+            if !text.trim().is_empty() {
+                opened = text.trim().to_string();
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let rest = url.strip_prefix("http://").expect("http URL");
+    let (authority, query) = rest.split_once('/').expect("path");
+    let port = authority.rsplit(':').next().expect("port");
+    let mut stream = TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap()))
+        .expect("connect to the page");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET /{query} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    let status_ok = response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200");
+
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        opened, url,
+        "the opener did not receive the served URL. {diagnostics}"
+    );
+    assert!(status_ok, "the page did not answer 200. {response}");
     let _ = fs::remove_dir_all(root);
 }
 
