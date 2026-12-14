@@ -754,6 +754,9 @@ fn route(
                         Ok(messages) => {
                             let mut inner = shared.inner.lock().unwrap();
                             inner.messages = messages;
+                            // A skill belongs to the conversation that chose it.
+                            // Keeping it would push its prompt onto the resumed one.
+                            inner.active_skill = None;
                             inner.autosave = path
                                 .file_name()
                                 .map(|file| file.to_string_lossy().into_owned());
@@ -1559,6 +1562,46 @@ mod tests {
         );
         assert!(inner.notice.iter().any(|line| line.contains("compacted")));
         drop(inner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resuming_a_session_clears_the_active_skill() {
+        let (shared, dir) = shared_with_config("web-resume-skill");
+        {
+            let mut inner = shared.inner.lock().unwrap();
+            inner
+                .store
+                .save(
+                    &[Message::user("saved marker")],
+                    "saved.json",
+                    &SessionSettings::default(),
+                )
+                .unwrap();
+            inner.active_skill = Some(Skill {
+                name: "review".to_owned(),
+                description: "checks a diff".to_owned(),
+                tools: None,
+                allow: Vec::new(),
+                permissions: None,
+                prompt: "review the diff".to_owned(),
+                path: dir.join("SKILL.md"),
+            });
+        }
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/session",
+            &json!({"op": "resume", "name": "saved"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            state["meta"]["active_skill"].is_null(),
+            "the resumed session kept the previous skill: {body}"
+        );
+        assert!(shared.inner.lock().unwrap().active_skill.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
