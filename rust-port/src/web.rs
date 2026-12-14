@@ -1490,6 +1490,15 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_queue_change_is_reported() {
+        let page = crate::web_assets::PAGE;
+        assert!(
+            page.contains("Cannot update the queue: "),
+            "a refused queue action is silent"
+        );
+    }
+
+    #[test]
     fn a_failed_send_keeps_the_draft() {
         let page = crate::web_assets::PAGE;
         assert!(

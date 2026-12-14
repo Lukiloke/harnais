@@ -656,9 +656,14 @@ $("queue").addEventListener("click", async (event) => {
     refresh(true).then(focusComposer);
     return;
   }
-  if (button.dataset.delete) await api("/api/queue", { op: "delete", id });
-  if (button.dataset.up) await api("/api/queue", { op: "move", id, delta: -1 });
-  if (button.dataset.down) await api("/api/queue", { op: "move", id, delta: 1 });
+  try {
+    if (button.dataset.delete) await api("/api/queue", { op: "delete", id });
+    if (button.dataset.up) await api("/api/queue", { op: "move", id, delta: -1 });
+    if (button.dataset.down) await api("/api/queue", { op: "move", id, delta: 1 });
+  } catch (error) {
+    // The item may have started while the page still showed it.
+    setHint("Cannot update the queue: " + error.message);
+  }
   refresh(true);
 });
 
