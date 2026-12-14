@@ -30,7 +30,7 @@ body[data-theme="flux"]{
   --danger:#ff5a5a; --ok:#5af0aa;
 }
 *{box-sizing:border-box}
-html,body{height:100%;overflow-x:hidden}
+html,body{height:100%;overflow-x:clip}
 body{
   margin:0; color:var(--text); font:15px/1.55 ui-sans-serif,system-ui,"Segoe UI",Inter,sans-serif;
   background:
@@ -39,7 +39,7 @@ body{
     linear-gradient(160deg, var(--bg1), var(--bg2));
   background-attachment:fixed;
 }
-.app{max-width:1280px;margin:0 auto;padding:18px;display:flex;flex-direction:column;gap:14px;height:100vh}
+.app{max-width:1280px;margin:0 auto;padding:18px;display:flex;flex-direction:column;gap:14px;height:100vh;overflow-x:clip}
 .glass{
   background:var(--glass); border:1px solid var(--stroke); border-radius:var(--radius);
   backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%);
@@ -573,6 +573,8 @@ async function compactContext() {
   setHint("Compacting…");
   try {
     await api("/api/compact", {});
+    // Let the fresh state restore the normal hint after a success.
+    hintUntil = 0;
     await refresh(true);
   } catch (error) {
     setHint("Cannot compact: " + error.message);
