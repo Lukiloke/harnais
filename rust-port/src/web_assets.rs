@@ -469,7 +469,7 @@ $("input").addEventListener("input", (event) => {
 
 $("stop").addEventListener("click", async () => {
   await api("/api/interrupt", {});
-  refresh(true);
+  refresh(true).then(focusComposer);
 });
 
 const THEMES = { orbit: "Orbit", atelier: "Atelier", flux: "Flux" };
@@ -501,6 +501,7 @@ $("theme-menu").addEventListener("click", async (event) => {
   } catch (error) {
     $("hint").textContent = "Cannot change theme: " + error.message;
   }
+  focusComposer();
 });
 document.addEventListener("click", (event) => {
   if (!$("theme-menu").hidden && !event.target.closest(".theme-picker")) closeThemeMenu();

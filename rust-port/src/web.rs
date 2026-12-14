@@ -1571,6 +1571,22 @@ mod tests {
     }
 
     #[test]
+    fn stop_and_theme_choices_return_the_keyboard() {
+        let (shared, dir) = shared_for_approval("web-focus-controls");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains("api(\"/api/interrupt\", {});\n  refresh(true).then(focusComposer);"),
+            "the Stop button leaves the keyboard on a hidden button"
+        );
+        assert!(
+            body.contains("Cannot change theme: \" + error.message;\n  }\n  focusComposer();"),
+            "a theme choice leaves the keyboard on a hidden menu item"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn query_parameters_are_read_by_name() {
         assert_eq!(
             query_param("token=deadbeef&x=1", "token"),
