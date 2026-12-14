@@ -108,19 +108,57 @@ impl SessionLock {
     pub fn acquire(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
         let path = dir.join(".harnais.lock");
+        if path.exists() {
+            // A hard kill or `process::exit` skips `Drop`. The PID tells a
+            // live owner from a dead one, so the next start can reclaim it.
+            if let Some(pid) = lock_pid(&path) {
+                if process_alive(pid) {
+                    bail!(
+                        "another harnais is already using {} (pid {pid}); stop it first",
+                        dir.display()
+                    );
+                }
+            }
+            let _ = fs::remove_file(&path);
+        }
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .with_context(|| {
-                format!(
-                    "another harnais is already using {} (remove {} if that process is gone)",
-                    dir.display(),
-                    path.display()
-                )
-            })?;
+            .with_context(|| format!("could not lock {}", path.display()))?;
         let _ = writeln!(file, "{}", std::process::id());
         Ok(Self { path })
+    }
+}
+
+fn lock_pid(path: &Path) -> Option<u32> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// True when `pid` is a running process. A permission error still means the
+/// process exists, so only an explicit "no such process" counts as dead.
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+        match kill(Pid::from_raw(pid as i32), None) {
+            Ok(()) => true,
+            Err(Errno::ESRCH) => false,
+            Err(_) => true,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let Ok(output) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+        else {
+            // Without a way to ask, assume the owner is alive: a false "busy"
+            // is safer than two writers.
+            return true;
+        };
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
     }
 }
 
@@ -722,6 +760,35 @@ mod tests {
             SessionLock::acquire(&dir).is_ok(),
             "a normal exit must release the directory"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lock_from_a_dead_process_is_reclaimed() {
+        use std::process::Command;
+        let dir = temp_dir("dead-lock");
+        fs::create_dir_all(&dir).unwrap();
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "true" });
+        if cfg!(windows) {
+            command.args(["/C", "exit"]);
+        }
+        let mut child = command.spawn().expect("spawn a short-lived process");
+        let pid = child.id();
+        child.wait().unwrap();
+        fs::write(dir.join(".harnais.lock"), pid.to_string()).unwrap();
+        assert!(
+            SessionLock::acquire(&dir).is_ok(),
+            "a killed process must not block the next start"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_lock_is_treated_as_stale() {
+        let dir = temp_dir("broken-lock");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".harnais.lock"), "not a pid").unwrap();
+        assert!(SessionLock::acquire(&dir).is_ok());
         let _ = fs::remove_dir_all(dir);
     }
 
