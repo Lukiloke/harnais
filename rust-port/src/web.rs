@@ -109,7 +109,7 @@ struct UiState {
     tools: Vec<ToolCard>,
     status: String,
     approval: Option<String>,
-    answer: Option<bool>,
+    answer: Option<Confirmation>,
 }
 
 struct Inner {
@@ -485,9 +485,17 @@ fn route(
         }
         ("POST", "/api/approve") => {
             let allow = body["allow"].as_bool().unwrap_or(false);
+            let always = allow && body["always"].as_bool().unwrap_or(false);
+            let answer = if always {
+                Confirmation::Always
+            } else if allow {
+                Confirmation::Yes
+            } else {
+                Confirmation::No
+            };
             {
                 let mut ui = shared.ui.lock().unwrap();
-                ui.answer = Some(allow);
+                ui.answer = Some(answer);
                 ui.approval = None;
             }
             shared.approval.notify_all();
@@ -499,7 +507,7 @@ fn route(
             {
                 let mut ui = shared.ui.lock().unwrap();
                 if ui.approval.is_some() {
-                    ui.answer = Some(false);
+                    ui.answer = Some(Confirmation::No);
                     ui.approval = None;
                 }
             }
@@ -845,11 +853,7 @@ impl TurnUi for WebUi {
                 Err(_) => return Confirmation::No,
             }
         }
-        match ui.answer.take() {
-            Some(true) => Confirmation::Yes,
-            Some(false) => Confirmation::No,
-            None => Confirmation::Interrupted,
-        }
+        ui.answer.take().unwrap_or(Confirmation::Interrupted)
     }
 }
 
@@ -1105,6 +1109,127 @@ mod tests {
             !std::fs::read_to_string(&path).unwrap().contains("LOCAL"),
             "a confirmed replace must install the catalog copy"
         );
+    }
+
+    fn shared_for_approval(prefix: &str) -> (Arc<Shared>, PathBuf) {
+        let dir = crate::test_support::temp_dir(prefix);
+        config_file(&dir);
+        let config = Config::discover(&dir).unwrap();
+        let shared = Arc::new(Shared::new(config, dir.clone(), None).unwrap());
+        (shared, dir)
+    }
+
+    fn wait_for_approval(shared: &Arc<Shared>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if shared.ui.lock().unwrap().approval.is_some() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the browser was never asked to approve the command");
+    }
+
+    #[test]
+    fn always_allow_skips_the_prompt_for_the_exact_command() {
+        let (shared, dir) = shared_for_approval("web-always");
+        let config = Config::discover(&dir).unwrap();
+        let target = dir.join("always-target");
+        let command = format!("mkdir \"{}\"", target.display());
+
+        let run = thread::spawn({
+            let shared = shared.clone();
+            let config = config.clone();
+            let command = command.clone();
+            move || {
+                let cancelled = std::sync::atomic::AtomicBool::new(false);
+                let mut ui = WebUi { shared };
+                agent::run_interactive_command_ui(&command, &config, None, &cancelled, &mut ui)
+            }
+        });
+        wait_for_approval(&shared);
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/approve",
+            &json!({"allow": true, "always": true}),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_ne!(run.join().unwrap(), "(denied by user)");
+        assert!(target.exists(), "an always-allowed command must run");
+
+        // The same command now runs without a modal; a second prompt would
+        // park the runner until the test denies it.
+        let second = thread::spawn({
+            let shared = shared.clone();
+            let command = command.clone();
+            move || {
+                let cancelled = std::sync::atomic::AtomicBool::new(false);
+                let mut ui = WebUi { shared };
+                agent::run_interactive_command_ui(&command, &config, None, &cancelled, &mut ui)
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !second.is_finished() {
+            if shared.ui.lock().unwrap().approval.is_some() {
+                let _ = route(&shared, "POST", "/api/approve", &json!({"allow": false}));
+                let _ = second.join();
+                panic!("Always allow asked again for the exact command");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the remembered command did not finish"
+            );
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_ne!(
+            second.join().unwrap(),
+            "(denied by user)",
+            "the remembered command must run without the modal"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refusal_from_the_approval_route_runs_nothing() {
+        let (shared, dir) = shared_for_approval("web-deny");
+        let config = Config::discover(&dir).unwrap();
+        let marker = dir.join("denied-ran");
+        // `echo` is a safe prefix and would never ask; `mkdir` is gated.
+        let command = format!("mkdir \"{}\"", marker.display());
+
+        let run = thread::spawn({
+            let shared = shared.clone();
+            let command = command.clone();
+            move || {
+                let cancelled = std::sync::atomic::AtomicBool::new(false);
+                let mut ui = WebUi { shared };
+                agent::run_interactive_command_ui(&command, &config, None, &cancelled, &mut ui)
+            }
+        });
+        wait_for_approval(&shared);
+        let (status, _, body) = route(&shared, "POST", "/api/approve", &json!({"allow": false}));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(run.join().unwrap(), "(denied by user)");
+        assert!(!marker.exists(), "a denied command still ran");
+        assert!(shared.ui.lock().unwrap().approval.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_page_offers_always_allow() {
+        let (shared, dir) = shared_for_approval("web-page-always");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains("Always allow"),
+            "the modal has no always choice"
+        );
+        assert!(
+            body.contains("allow-always") && body.contains("always: true"),
+            "the always button is not wired to the route"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

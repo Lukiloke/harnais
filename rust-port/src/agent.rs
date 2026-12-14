@@ -429,7 +429,7 @@ fn run_interactive_command(
     })
 }
 
-fn run_interactive_command_ui(
+pub(crate) fn run_interactive_command_ui(
     command: &str,
     config: &Config,
     skill: Option<&Skill>,

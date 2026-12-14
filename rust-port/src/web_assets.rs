@@ -243,6 +243,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
     <pre id="approval-command"></pre>
     <div class="actions">
       <button class="btn ghost" id="deny">Deny</button>
+      <button class="btn ghost" id="allow-always" title="Do not ask again for this exact command in this session">Always allow</button>
       <button class="btn primary" id="allow">Allow once</button>
     </div>
   </div>
@@ -492,6 +493,11 @@ $("theme-menu").addEventListener("click", async (event) => {
 });
 document.addEventListener("click", (event) => {
   if (!$("theme-menu").hidden && !event.target.closest(".theme-picker")) closeThemeMenu();
+});
+
+$("allow-always").addEventListener("click", async () => {
+  await api("/api/approve", { allow: true, always: true });
+  refresh(true);
 });
 
 $("allow").addEventListener("click", async () => {
