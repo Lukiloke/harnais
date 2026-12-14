@@ -348,6 +348,30 @@ fn a_detached_launch_serves_the_web_page_and_calls_the_opener() {
 }
 
 #[test]
+fn the_window_option_is_rejected_with_the_terminal_shell() {
+    let root = scratch("window-usage-cli");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .args(["--tui", "--window"])
+        .current_dir(&work)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("HARNESS_API_KEY", "test-key")
+        .stdin(Stdio::null())
+        .output()
+        .expect("start harnais");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("usage: harnais"),
+        "--tui --window did not print the usage line: {stderr}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn web_only_options_are_rejected_with_the_terminal_shell() {
     let root = scratch("usage-cli");
     let work = root.join("work");

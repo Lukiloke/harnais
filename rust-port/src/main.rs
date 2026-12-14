@@ -21,6 +21,8 @@ mod ui;
 mod web;
 mod web_assets;
 mod width;
+#[cfg(windows)]
+mod window;
 
 use anyhow::{Context, Result};
 use std::{
@@ -93,6 +95,8 @@ fn run() -> Result<i32> {
     // `--classic`.
     if !tui {
         args.retain(|arg| arg != "--web");
+        let window = args.iter().any(|arg| arg == "--window");
+        args.retain(|arg| arg != "--window");
         let open = !args.iter().any(|arg| arg == "--no-open");
         args.retain(|arg| arg != "--no-open");
         let port = if args.iter().any(|arg| arg == "--web-port") {
@@ -110,13 +114,16 @@ fn run() -> Result<i32> {
         if let Some(arg) = args.first() {
             return usage_error(&format!("unexpected argument '{arg}'\n{WEB_USAGE}"));
         }
+        if window {
+            return web::run_window(config, directory, resume, port);
+        }
         return web::run(config, directory, resume, port, open);
     }
     args.retain(|arg| arg != "--tui");
     // These options only mean something for the web interface.
     if args
         .iter()
-        .any(|arg| arg == "--web-port" || arg == "--no-open")
+        .any(|arg| arg == "--web-port" || arg == "--no-open" || arg == "--window")
     {
         return usage_error(WEB_USAGE);
     }
@@ -138,8 +145,8 @@ fn run() -> Result<i32> {
 const HEADLESS_USAGE: &str =
     "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
 const WEB_USAGE: &str =
-    "usage: harnais [--web] [--web-port N] [--no-open] [--resume [name]] [--model name]";
-const USAGE: &str = "usage: harnais                     web interface on 127.0.0.1 (opens the browser)\n       harnais --classic [--resume [name]] [--model name] [--no-instructions]\n       harnais --tui [--resume [name]] [--model name] [--no-instructions]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+    "usage: harnais [--web] [--window] [--web-port N] [--no-open] [--resume [name]] [--model name]";
+const USAGE: &str = "usage: harnais                     web interface on 127.0.0.1 (opens the browser)\n       harnais --window [--web-port N] [--resume [name]] [--model name]\n       harnais --classic [--resume [name]] [--model name] [--no-instructions]\n       harnais --tui [--resume [name]] [--model name] [--no-instructions]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
 
 fn version_requested(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--headless")

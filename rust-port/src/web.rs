@@ -197,6 +197,56 @@ impl Shared {
     }
 }
 
+/// A bound server that has not accepted a connection yet. The native window
+/// serves on a background thread, so the accept loop and the UI do not block
+/// each other.
+pub struct Server {
+    url: String,
+    listener: TcpListener,
+    token: String,
+    shared: Arc<Shared>,
+}
+
+impl Server {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Serves until the process stops.
+    pub fn serve(self) -> Result<i32> {
+        for stream in self.listener.incoming() {
+            let Ok(stream) = stream else {
+                continue;
+            };
+            let shared = self.shared.clone();
+            let token = self.token.clone();
+            thread::spawn(move || handle(stream, shared, token));
+        }
+        Ok(0)
+    }
+}
+
+/// Binds the loopback port and prepares the page URL.
+pub fn start(
+    config: Config,
+    directory: PathBuf,
+    resume: Option<Option<String>>,
+    port: u16,
+) -> Result<Server> {
+    let shared = Arc::new(Shared::new(config, directory, resume)?);
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
+    let address = listener.local_addr()?;
+    let token = random_token();
+    let url = format!("http://127.0.0.1:{}/?token={token}", address.port());
+    Ok(Server {
+        url,
+        listener,
+        token,
+        shared,
+    })
+}
+
 /// Starts the server and blocks until the process is stopped.
 pub fn run(
     config: Config,
@@ -209,27 +259,45 @@ pub fn run(
     // console stops the server even before the first prompt.
     agent::install_interrupt_handler();
     agent::exit_on_interrupt();
-    let shared = Arc::new(Shared::new(config, directory, resume)?);
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
-    let address = listener.local_addr()?;
-    let token = random_token();
-    let url = format!("http://127.0.0.1:{}/?token={token}", address.port());
+    let server = start(config, directory, resume, port)?;
+    let url = server.url().to_owned();
     println!("harnais web: {url}");
     println!("loopback only · Ctrl+C stops the server");
     // The test harness sets this so a pty run cannot open a real browser.
     if open && std::env::var_os("HARNATS_NO_BROWSER").is_none() {
         open_browser(&url);
     }
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
-            continue;
-        };
-        let shared = shared.clone();
-        let token = token.clone();
-        thread::spawn(move || handle(stream, shared, token));
-    }
+    server.serve()
+}
+
+/// Same page and agent, in a native window instead of a browser tab.
+#[cfg(windows)]
+pub fn run_window(
+    config: Config,
+    directory: PathBuf,
+    resume: Option<Option<String>>,
+    port: u16,
+) -> Result<i32> {
+    agent::install_interrupt_handler();
+    agent::exit_on_interrupt();
+    let server = start(config, directory, resume, port)?;
+    let url = server.url().to_owned();
+    println!("harnais window: {url}");
+    thread::spawn(move || {
+        let _ = server.serve();
+    });
+    crate::window::run(&url).context("could not open the native window")?;
     Ok(0)
+}
+
+#[cfg(not(windows))]
+pub fn run_window(
+    _config: Config,
+    _directory: PathBuf,
+    _resume: Option<Option<String>>,
+    _port: u16,
+) -> Result<i32> {
+    anyhow::bail!("the native window is only available on Windows; use --web")
 }
 
 /// Replaces the system opener. Tests point it at a script that records the

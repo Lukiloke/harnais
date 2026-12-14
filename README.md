@@ -10,6 +10,7 @@ does not allow.
 ## Features
 
 - Web interface by default (`harnais`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser; it opens the browser and prints the token URL
+- Native desktop window (`harnais --window`, Windows): the same page and agent in a dark WebView2 window, no browser tab and no URL to copy; closing the window stops the server
 - Terminal shell (`--tui`): full-screen three-pane interface (rail, transcript, activity) with three themes and Markdown answers; `--classic` keeps the scrollback REPL
 - Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
 - User skills: `SKILL.md` prompts with their own tool list, command patterns, import/export, a built-in marketplace and a heuristic risk scan; the same folders from Claude Code, Codex, Cursor, Gemini CLI and Copilot are read too
@@ -77,6 +78,7 @@ harnais                                                     # web interface (def
 harnais --tui                                               # full-screen terminal shell
 harnais --classic                                           # old scrollback REPL
 harnais --web                                               # web interface (alias of the default)
+harnais --window                                            # same page in a native desktop window (Windows)
 harnais --web --web-port 9000                               # pick the port
 harnais --no-open                                           # web interface without opening a browser
 harnais --resume [name]                                     # reopen a session
@@ -93,7 +95,7 @@ with status 2, provider failures with status 1.
 
 ## Interface
 
-The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser, including a double-click on the exe. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
+The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser, including a double-click on the exe. `harnais --window` shows the same page in a native WebView2 window with a dark title bar and an app icon; close the window to stop the server. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
 
 ### Terminal shell (`--tui`)
 
