@@ -21,7 +21,7 @@ mod ui;
 mod web;
 mod web_assets;
 mod width;
-#[cfg(windows)]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 mod window;
 
 use anyhow::{Context, Result};

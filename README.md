@@ -10,7 +10,7 @@ does not allow.
 ## Features
 
 - Web interface by default (`harnais`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser; it opens the browser and prints the token URL
-- Native desktop window (`harnais --window`, Windows): the same page and agent in a dark WebView2 window, no browser tab and no URL to copy; closing the window stops the server
+- Native desktop window (`harnais --window`): the same page and agent in a dark system web view on Windows (WebView2), macOS (WKWebView) and Linux (WebKitGTK), no browser tab and no URL to copy; closing the window stops the server
 - Terminal shell (`--tui`): full-screen three-pane interface (rail, transcript, activity) with three themes and Markdown answers; `--classic` keeps the scrollback REPL
 - Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
 - User skills: `SKILL.md` prompts with their own tool list, command patterns, import/export, a built-in marketplace and a heuristic risk scan; the same folders from Claude Code, Codex, Cursor, Gemini CLI and Copilot are read too
@@ -78,7 +78,7 @@ harnais                                                     # web interface (def
 harnais --tui                                               # full-screen terminal shell
 harnais --classic                                           # old scrollback REPL
 harnais --web                                               # web interface (alias of the default)
-harnais --window                                            # same page in a native desktop window (Windows)
+harnais --window                                            # same page in a native desktop window
 harnais --web --web-port 9000                               # pick the port
 harnais --no-open                                           # web interface without opening a browser
 harnais --resume [name]                                     # reopen a session
@@ -95,7 +95,7 @@ with status 2, provider failures with status 1.
 
 ## Interface
 
-The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser, including a double-click on the exe. `harnais --window` shows the same page in a native WebView2 window with a dark title bar and an app icon; close the window to stop the server. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
+The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser, including a double-click on the exe. `harnais --window` shows the same page in a native system web view with a dark title bar and an app icon; close the window to stop the server. It uses WebView2 on Windows, WKWebView on macOS, and WebKitGTK on Linux. Linux needs the WebKitGTK 4.1 and GTK 3 development packages at build time (`libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev pkg-config` on Debian/Ubuntu, `webkit2gtk4.1-devel gtk3-devel dbus-devel` on Fedora). macOS needs the Xcode command line tools for the system frameworks. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
 
 ### Terminal shell (`--tui`)
 

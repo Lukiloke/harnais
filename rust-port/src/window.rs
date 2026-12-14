@@ -1,8 +1,9 @@
 //! Native desktop window around the local web interface.
 //!
 //! The page, the agent and the server are the same as `harnais --web`. The
-//! window only replaces the browser tab: one WebView2 window, the same dark
-//! design, a native title bar and no console URL to copy.
+//! window only replaces the browser tab: one system web view (WebView2 on
+//! Windows, WKWebView on macOS, WebKitGTK on Linux), the same dark design, a
+//! native title bar and no console URL to copy.
 
 use anyhow::{Context, Result};
 use tao::{

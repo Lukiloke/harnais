@@ -271,7 +271,8 @@ pub fn run(
 }
 
 /// Same page and agent, in a native window instead of a browser tab.
-#[cfg(windows)]
+/// Windows uses WebView2, macOS uses WKWebView, Linux uses WebKitGTK.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub fn run_window(
     config: Config,
     directory: PathBuf,
@@ -290,14 +291,14 @@ pub fn run_window(
     Ok(0)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn run_window(
     _config: Config,
     _directory: PathBuf,
     _resume: Option<Option<String>>,
     _port: u16,
 ) -> Result<i32> {
-    anyhow::bail!("the native window is only available on Windows; use --web")
+    anyhow::bail!("the native window is available on Windows, macOS and Linux; use --web")
 }
 
 /// Replaces the system opener. Tests point it at a script that records the
