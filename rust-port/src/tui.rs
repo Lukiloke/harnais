@@ -1574,6 +1574,12 @@ impl App {
         Ok(0)
     }
 
+    fn modal_allows(confirmation: Confirmation) -> bool {
+        // `Always` remembers the command for the main agent only, but it is
+        // still a yes for the subagent command in front of the user.
+        matches!(confirmation, Confirmation::Yes | Confirmation::Always)
+    }
+
     /// A subagent that needs a command approved asks through the same modal as
     /// the main agent. Without this the worker waits forever: the classic REPL
     /// pumped approvals on every prompt, the full-screen shell must too.
@@ -1582,8 +1588,9 @@ impl App {
             screen, subagents, ..
         } = self;
         subagents.pump_permissions_ui(|name, command| {
-            screen.confirm_modal(&format!("{name} (subagent) wants to run:\n\n$ {command}"))
-                == Confirmation::Yes
+            Self::modal_allows(
+                screen.confirm_modal(&format!("{name} (subagent) wants to run:\n\n$ {command}")),
+            )
         });
         let agents = subagents.status_lines();
         if agents != screen.meta.agents {
@@ -2385,6 +2392,14 @@ mod tests {
             .flat_map(|line| &line.spans)
             .find(|span| span.content.contains(needle))
             .unwrap_or_else(|| panic!("no span contains {needle:?}"))
+    }
+
+    #[test]
+    fn the_always_key_allows_a_subagent_command() {
+        assert!(App::modal_allows(Confirmation::Yes));
+        assert!(App::modal_allows(Confirmation::Always));
+        assert!(!App::modal_allows(Confirmation::No));
+        assert!(!App::modal_allows(Confirmation::Interrupted));
     }
 
     #[test]
