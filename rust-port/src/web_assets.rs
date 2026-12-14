@@ -473,10 +473,14 @@ $("composer").addEventListener("submit", async (event) => {
   const input = $("input");
   const text = input.value.trim();
   if (!text) return;
-  input.value = "";
-  input.style.height = "auto";
   try {
     await api("/api/send", { text });
+    // Clear only after the server took the message. A failed send keeps the
+    // draft so it can be retried, and a draft edited meanwhile is left alone.
+    if (input.value.trim() === text) {
+      input.value = "";
+      input.style.height = "auto";
+    }
     await refresh(true);
   } catch (error) {
     setHint("Cannot send: " + error.message);

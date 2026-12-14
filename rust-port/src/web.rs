@@ -1487,6 +1487,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_send_keeps_the_draft() {
+        let page = crate::web_assets::PAGE;
+        assert!(
+            page.contains(r#"await api("/api/send", { text });"#),
+            "the composer does not post the typed text"
+        );
+        assert!(
+            page.contains("input.value.trim() === text"),
+            "the composer must clear only after the send succeeded"
+        );
+    }
+
+    #[test]
     fn a_compact_failure_does_not_repeat_its_prefix() {
         let page = crate::web_assets::PAGE;
         assert!(
