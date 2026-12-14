@@ -125,10 +125,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .panel .empty{color:var(--muted);font-size:12.5px}
 .overlay{position:fixed;inset:0;background:rgba(3,6,14,.55);backdrop-filter:blur(6px);display:grid;place-items:center;z-index:80}
 .overlay[hidden],.drawer[hidden]{display:none}
-.modal{width:min(560px,92vw);padding:20px;border-radius:22px;background:var(--glass2);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45)}
-.modal h3{margin:0 0 10px;font-size:15px}
-.modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace}
-.modal .actions{display:flex;gap:10px;justify-content:flex-end}
+/* A long command must scroll inside the box, not push the buttons off screen. */
+.modal{width:min(560px,92vw);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;padding:20px;border-radius:22px;background:var(--glass2);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45)}
+.modal h3{margin:0 0 10px;font-size:15px;flex-shrink:0}
+.modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace;min-height:0;overflow-y:auto;flex-shrink:1}
+.modal .actions{display:flex;gap:10px;justify-content:flex-end;flex-shrink:0}
 .modal .actions .btn.ghost{color:var(--text)}
 #confirm{z-index:90}
 /* Above the top bar, or its header and close button disappear under it. */

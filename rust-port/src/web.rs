@@ -1505,6 +1505,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_approval_command_cannot_hide_the_buttons() {
+        let (shared, dir) = shared_for_approval("web-long-approval");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains("max-height:calc(100dvh - 24px)"),
+            "the modal can grow past the viewport"
+        );
+        assert!(
+            body.contains("min-height:0;overflow-y:auto;flex-shrink:1"),
+            "a long command cannot scroll inside the modal"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn query_parameters_are_read_by_name() {
         assert_eq!(
             query_param("token=deadbeef&x=1", "token"),
