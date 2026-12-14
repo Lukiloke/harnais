@@ -610,6 +610,57 @@ fn route(
             }
             (200, json_type, state_json(shared).to_string())
         }
+        ("POST", "/api/model") => {
+            let name = body["name"].as_str().unwrap_or_default().trim().to_owned();
+            if name.is_empty() {
+                return (400, json_type, json!({"error": "empty model"}).to_string());
+            }
+            let mut inner = shared.inner.lock().unwrap();
+            let directory = inner.directory.clone();
+            let saved = inner.config.save_model(&name, &directory);
+            let applied = inner.provider.update_config(inner.config.clone());
+            inner.subagents.update_config(inner.config.clone());
+            let notice = match (saved, applied) {
+                (Ok(()), Ok(())) => format!("model: {name} (saved)"),
+                (Err(error), _) => {
+                    format!("cannot save model: {error:#}\nmodel: {name} (this session only)")
+                }
+                (_, Err(error)) => format!("model: {name} (provider error: {error:#})"),
+            };
+            inner.notice.push(notice);
+            inner.version += 1;
+            drop(inner);
+            (200, json_type, state_json(shared).to_string())
+        }
+        ("POST", "/api/thinking") => {
+            let level = body["level"].as_str().unwrap_or_default().trim().to_owned();
+            if !crate::config::LEVELS.contains(&level.as_str()) {
+                return (
+                    400,
+                    json_type,
+                    json!({"error": "unknown thinking level"}).to_string(),
+                );
+            }
+            let mut inner = shared.inner.lock().unwrap();
+            let directory = inner.directory.clone();
+            inner.config.thinking_level = (level != "off").then(|| level.clone());
+            let saved = inner.config.save_thinking(&level, &directory);
+            let applied = inner.provider.update_config(inner.config.clone());
+            inner.subagents.update_config(inner.config.clone());
+            let notice = match (saved, applied) {
+                (Ok(()), Ok(())) => format!("thinking: {level} (saved)"),
+                (Err(error), _) => format!(
+                    "cannot save thinking: {error:#}\nthinking: {level} (this session only)"
+                ),
+                (_, Err(error)) => {
+                    format!("thinking: {level} (provider error: {error:#})")
+                }
+            };
+            inner.notice.push(notice);
+            inner.version += 1;
+            drop(inner);
+            (200, json_type, state_json(shared).to_string())
+        }
         ("POST", "/api/save") => {
             {
                 let mut inner = shared.inner.lock().unwrap();
@@ -1164,6 +1215,53 @@ mod tests {
         assert!(!queue.delete(first));
         assert_eq!(queue.pop().map(|item| item.text), Some("second".to_owned()));
         assert!(queue.items.is_empty());
+    }
+
+    fn shared_with_config(prefix: &str) -> (Arc<Shared>, PathBuf) {
+        let dir = crate::test_support::temp_dir(prefix);
+        config_file(&dir);
+        let config = Config::discover(&dir).unwrap();
+        let shared = Arc::new(Shared::new(config, dir.clone(), None).unwrap());
+        (shared, dir)
+    }
+
+    #[test]
+    fn the_model_route_updates_state_and_config() {
+        let (shared, dir) = shared_with_config("web-model");
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/model",
+            &json!({"name": "next-model"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["meta"]["model"], "next-model");
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["model"], "next-model",
+            "a restart must keep the new model"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_thinking_route_updates_state_and_config() {
+        let (shared, dir) = shared_with_config("web-thinking");
+        let (status, _, body) = route(&shared, "POST", "/api/thinking", &json!({"level": "high"}));
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["meta"]["thinking"], "high");
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["thinking_level"], "high");
+
+        let (status, _, _) = route(&shared, "POST", "/api/thinking", &json!({"level": "turbo"}));
+        assert_eq!(status, 400, "an unknown level must be refused");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

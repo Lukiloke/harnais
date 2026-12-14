@@ -61,6 +61,10 @@ button.chip{cursor:pointer}
 .swatch.orbit{background:linear-gradient(135deg,#67e8f9,#a78bfa)}
 .swatch.atelier{background:linear-gradient(135deg,#aa5239,#6a704a)}
 .swatch.flux{background:linear-gradient(135deg,#aaff50,#5af0aa)}
+.chip.input{font:inherit;font-size:12px;color:var(--text);background:var(--glass2);border:1px solid var(--stroke);border-radius:999px;padding:6px 10px;min-width:0}
+#model-input{width:150px}
+#thinking-input{cursor:pointer}
+.chip.input:focus{outline:none;border-color:var(--accent)}
 .theme-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:50;width:230px;padding:6px;border-radius:16px;background:color-mix(in srgb,var(--bg2) 94%,transparent);border:1px solid var(--stroke);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:2px}
 .theme-menu[hidden]{display:none}
 .theme-option{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:11px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
@@ -194,7 +198,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
   <header class="bar glass">
     <div class="brand"><span class="dot"></span> harnais <span class="tag">web</span></div>
     <div class="chips">
-      <span class="chip" id="model">model</span>
+      <input class="chip input" id="model-input" aria-label="Model" spellcheck="false" autocomplete="off">
+      <select class="chip input" id="thinking-input" aria-label="Thinking level" title="Thinking level">
+        <option value="off">think off</option><option value="low">think low</option><option value="medium">think medium</option><option value="high">think high</option>
+      </select>
       <span class="chip muted" id="cwd">cwd</span>
       <div class="theme-picker">
         <button class="chip theme-btn" id="theme-btn" aria-haspopup="listbox" aria-expanded="false" title="Theme">
@@ -324,7 +331,8 @@ function nearBottom(el) {
 function render(state) {
   document.body.dataset.theme = state.meta.theme;
   setTheme(state.meta.theme);
-  $("model").textContent = state.meta.model;
+  if (document.activeElement !== $("model-input")) $("model-input").value = state.meta.model;
+  if (document.activeElement !== $("thinking-input")) $("thinking-input").value = state.meta.thinking;
   $("cwd").textContent = state.meta.cwd;
   $("cwd").title = state.meta.cwd;
 
@@ -505,6 +513,30 @@ $("theme-menu").addEventListener("click", async (event) => {
 });
 document.addEventListener("click", (event) => {
   if (!$("theme-menu").hidden && !event.target.closest(".theme-picker")) closeThemeMenu();
+});
+
+async function changeSetting(path, body) {
+  try {
+    await api(path, body);
+    await refresh(true);
+  } catch (error) {
+    $("hint").textContent = "Cannot apply: " + error.message;
+  }
+}
+
+$("model-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    event.target.blur();
+  }
+});
+$("model-input").addEventListener("change", () => {
+  const name = $("model-input").value.trim();
+  if (!name || (state && name === state.meta.model)) return;
+  changeSetting("/api/model", { name });
+});
+$("thinking-input").addEventListener("change", (event) => {
+  changeSetting("/api/thinking", { level: event.target.value });
 });
 
 // The composer is the only field the user types into; after a modal or a

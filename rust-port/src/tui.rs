@@ -1781,9 +1781,15 @@ impl App {
                     return Ok(());
                 };
                 self.config.thinking_level = (level != "off").then(|| level.to_owned());
+                let saved = self.config.save_thinking(level, &self.directory);
                 self.provider.update_config(self.config.clone())?;
                 self.subagents.update_config(self.config.clone());
-                self.screen.note(format!("thinking: {level}"));
+                match saved {
+                    Ok(()) => self.screen.note(format!("thinking: {level} (saved)")),
+                    Err(error) => self.screen.error(format!(
+                        "cannot save thinking: {error:#}\nthinking: {level} (this session only)"
+                    )),
+                }
             }
             Command::Permissions(mode) => {
                 let Some(mode) = mode.and_then(PermissionMode::parse) else {

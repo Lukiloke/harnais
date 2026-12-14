@@ -192,6 +192,17 @@ impl Config {
         self.save_field("theme", Value::String(theme.to_owned()), directory)
     }
 
+    /// Persists the reasoning level. `off` is stored as an empty string, the
+    /// same shape the loader treats as "no extra field".
+    pub fn save_thinking(&mut self, level: &str, directory: &Path) -> Result<()> {
+        let stored = if level == "off" {
+            String::new()
+        } else {
+            level.to_owned()
+        };
+        self.save_field("thinking_level", Value::String(stored), directory)
+    }
+
     /// Writes one field back to the loaded `config.json` atomically, keeping the
     /// other fields. `directory` is only a fallback for a config built without
     /// a path, so a runtime choice never creates a shadow file in a project.
