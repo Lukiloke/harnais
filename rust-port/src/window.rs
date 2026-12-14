@@ -71,9 +71,22 @@ pub fn run(url: &str) -> Result<()> {
         .with_background_color(BACKGROUND)
         .build(&event_loop)
         .context("could not build the window")?;
-    let _webview = WebViewBuilder::new()
+    let webview = WebViewBuilder::new()
         .with_url(url)
-        .with_background_color(BACKGROUND)
+        .with_background_color(BACKGROUND);
+    // Opt-in DevTools port, so a real window can be inspected and clicked
+    // through by a test. Only WebView2 exposes this switch.
+    #[cfg(target_os = "windows")]
+    let webview = {
+        use wry::WebViewBuilderExtWindows;
+        match std::env::var("HARNATS_WEBVIEW_DEBUG_PORT") {
+            Ok(port) if !port.trim().is_empty() => {
+                webview.with_additional_browser_args(format!("--remote-debugging-port={port}"))
+            }
+            _ => webview,
+        }
+    };
+    let _webview = webview
         .build(&window)
         .context("could not start the web view")?;
     // The loop never returns: closing the window ends the process, and with
