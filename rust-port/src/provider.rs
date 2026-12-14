@@ -409,6 +409,8 @@ fn parse_stream(
     let mut calls = std::collections::BTreeMap::<usize, GluedToolCall>::new();
     let mut error_event = false;
     let mut saw_event_data = false;
+    let mut saw_done = false;
+    let mut finished = false;
     let mut usage = None;
     loop {
         if cancelled.load(Ordering::SeqCst) {
@@ -472,6 +474,7 @@ fn parse_stream(
         };
         let payload = payload.trim();
         if payload == "[DONE]" {
+            saw_done = true;
             break;
         }
         if payload.is_empty() {
@@ -511,6 +514,9 @@ fn parse_stream(
         let Some(choice) = chunk.choices.unwrap_or_default().into_iter().next() else {
             continue;
         };
+        if choice.finish_reason.is_some() {
+            finished = true;
+        }
         if let Some(reason) = choice
             .delta
             .reasoning_content
@@ -526,6 +532,11 @@ fn parse_stream(
         for delta in choice.delta.tool_calls.unwrap_or_default() {
             glue_tool_call(&mut calls, &ToolCallDelta::from(delta));
         }
+    }
+    // A closed socket is not an answer. Without the terminator or a finish
+    // reason, the text above is half a turn that the user would take as final.
+    if !saw_done && !finished && saw_event_data {
+        return Err(anyhow!("provider stream ended before it finished"));
     }
     let tool_calls = calls
         .into_values()
@@ -729,6 +740,10 @@ struct StreamChunk {
 #[derive(Deserialize)]
 struct StreamChoice {
     delta: StreamDelta,
+    /// Non-null on the last choice of a complete stream. The OpenAI SDK also
+    /// reads this to know the turn ended instead of the socket dropping.
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -944,6 +959,45 @@ mod tests {
             requests[0]["tools"].as_array().unwrap().len(),
             tool_schemas().len()
         );
+        let _ = std::fs::remove_dir_all(config_dir);
+    }
+
+    #[test]
+    fn a_stream_cut_before_its_end_is_an_error() {
+        let server = MockServer::start(vec![Reply {
+            status: 200,
+            content_type: "text/event-stream",
+            body: "data: {\"choices\":[{\"delta\":{\"content\":\"half an ans\"}}]}\n\n".to_owned(),
+        }]);
+        let (config, config_dir) = make_config(&server.base_url, json!({}));
+        let provider = Provider::new(config).unwrap();
+        let error = provider
+            .complete(&[Message::user("hi")], &[], true, |_| {})
+            .unwrap_err();
+        let _ = server.finish();
+        assert!(
+            error
+                .to_string()
+                .contains("provider stream ended before it finished"),
+            "a cut stream must not pass as a complete answer: {error}"
+        );
+        let _ = std::fs::remove_dir_all(config_dir);
+    }
+
+    #[test]
+    fn a_finish_reason_without_done_still_completes() {
+        let server = MockServer::start(vec![Reply {
+            status: 200,
+            content_type: "text/event-stream",
+            body: "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n".to_owned(),
+        }]);
+        let (config, config_dir) = make_config(&server.base_url, json!({}));
+        let provider = Provider::new(config).unwrap();
+        let response = provider
+            .complete(&[Message::user("hi")], &[], true, |_| {})
+            .expect("a provider that closes after finish_reason is complete");
+        let _ = server.finish();
+        assert_eq!(response.content, "done");
         let _ = std::fs::remove_dir_all(config_dir);
     }
 
