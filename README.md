@@ -95,7 +95,9 @@ harnais --version
 
 Headless runs cannot ask for approval: a command the chosen permission mode does
 not allow is denied, and the denial is returned to the model. Usage errors exit
-with status 2, provider failures with status 1.
+with status 2, provider failures with status 1. With `--json`, stdout is one
+JSON object (`ok`, `summary`, `model`, `duration_seconds`, or `error`), so a
+script does not parse the human summary.
 
 ## Interface
 

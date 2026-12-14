@@ -109,8 +109,8 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 
 ## Couverture réellement exercée
 
-- `cargo test --all-targets` : **155 tests** dans le binaire + **1 test
-  processus** dans `tests/session_cli.rs`, tous verts.
+- `cargo test --all-targets` : **214 tests** dans le binaire, **4 tests pty**
+  et **6 tests processus** dans `tests/`, tous verts.
 - Le test E2E vérifie : requête, prompt système, `AGENTS.md`, skill, filtrage
   des outils, cycle `write_file`/`read_file`, résultat renvoyé au modèle,
   session sur disque sans fuite de prompts, `/model`, `/compact`, compteur et

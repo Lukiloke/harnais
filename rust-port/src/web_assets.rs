@@ -600,6 +600,16 @@ document.addEventListener("keydown", (event) => {
     });
     return;
   }
+  // Tab must stay in the approval modal: the page behind it is not active.
+  if (event.key === "Tab" && !$("approval").hidden) {
+    const buttons = [$("deny"), $("allow-always"), $("allow")];
+    event.preventDefault();
+    const index = buttons.indexOf(document.activeElement);
+    const step = event.shiftKey ? -1 : 1;
+    const next = index === -1 ? 0 : (index + step + buttons.length) % buttons.length;
+    buttons[next].focus();
+    return;
+  }
   if (event.key === "Escape") {
     closeThemeMenu();
     if (!$("confirm").hidden) {
