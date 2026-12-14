@@ -118,6 +118,8 @@ struct Inner {
     queue: Queue,
     current: Option<String>,
     busy: bool,
+    /// A compact or a session switch is changing the history. New turns wait.
+    maintenance: bool,
     activity: Vec<String>,
     notice: Vec<String>,
     autosave: Option<String>,
@@ -173,6 +175,7 @@ impl Shared {
                 queue: Queue::default(),
                 current: None,
                 busy: false,
+                maintenance: false,
                 activity: Vec::new(),
                 notice: Vec::new(),
                 autosave,
@@ -691,6 +694,13 @@ fn route(
             match op {
                 "new" => {
                     let mut inner = shared.inner.lock().unwrap();
+                    if inner.busy || inner.maintenance {
+                        return (
+                            409,
+                            json_type,
+                            json!({"error": "a turn is running"}).to_string(),
+                        );
+                    }
                     inner.messages = vec![Message::system(SYSTEM)];
                     inner.autosave = None;
                     inner.active_skill = None;
@@ -701,7 +711,22 @@ fn route(
                 }
                 "resume" => {
                     let path = {
-                        let inner = shared.inner.lock().unwrap();
+                        let Ok(mut inner) = shared.inner.lock() else {
+                            return (
+                                500,
+                                json_type,
+                                json!({"error": "state unavailable"}).to_string(),
+                            );
+                        };
+                        if inner.busy || inner.maintenance {
+                            return (
+                                409,
+                                json_type,
+                                json!({"error": "a turn is running"}).to_string(),
+                            );
+                        }
+                        inner.maintenance = true;
+                        inner.version += 1;
                         if name.is_empty() {
                             inner
                                 .store
@@ -716,16 +741,18 @@ fn route(
                         }
                     };
                     let Some(path) = path else {
+                        release_maintenance(shared);
                         return (
                             404,
                             json_type,
                             json!({"error": "no such session"}).to_string(),
                         );
                     };
-                    let mut inner = shared.inner.lock().unwrap();
+                    let store = shared.inner.lock().unwrap().store.clone();
                     let mut settings = SessionSettings::default();
-                    match inner.store.load(&path, Some(&mut settings)) {
+                    match store.load(&path, Some(&mut settings)) {
                         Ok(messages) => {
+                            let mut inner = shared.inner.lock().unwrap();
                             inner.messages = messages;
                             inner.autosave = path
                                 .file_name()
@@ -744,15 +771,18 @@ fn route(
                                     .map(|file| file.to_string_lossy().into_owned())
                                     .unwrap_or_default()
                             ));
-                            inner.version += 1;
                             drop(inner);
+                            release_maintenance(shared);
                             (200, json_type, state_json(shared).to_string())
                         }
-                        Err(error) => (
-                            400,
-                            json_type,
-                            json!({"error": format!("{error:#}")}).to_string(),
-                        ),
+                        Err(error) => {
+                            release_maintenance(shared);
+                            (
+                                400,
+                                json_type,
+                                json!({"error": format!("{error:#}")}).to_string(),
+                            )
+                        }
                     }
                 }
                 _ => (
@@ -763,33 +793,41 @@ fn route(
             }
         }
         ("POST", "/api/compact") => {
-            let (mut messages, provider, busy) = {
-                let Ok(inner) = shared.inner.lock() else {
+            let (mut messages, provider) = {
+                let Ok(mut inner) = shared.inner.lock() else {
                     return (
                         500,
                         json_type,
                         json!({"error": "state unavailable"}).to_string(),
                     );
                 };
-                (inner.messages.clone(), inner.provider.clone(), inner.busy)
+                if inner.busy || inner.maintenance {
+                    return (
+                        409,
+                        json_type,
+                        json!({"error": "a turn is running"}).to_string(),
+                    );
+                }
+                // Hold the turn gate for the whole provider call, so a queued
+                // message cannot start and change the history underneath.
+                inner.maintenance = true;
+                inner.version += 1;
+                (inner.messages.clone(), inner.provider.clone())
             };
-            if busy {
-                return (
-                    409,
-                    json_type,
-                    json!({"error": "a turn is running"}).to_string(),
-                );
-            }
             match crate::ops::compact(&mut messages, &provider) {
                 Ok(note) => {
-                    let mut inner = shared.inner.lock().unwrap();
-                    inner.messages = messages;
-                    inner.notice.push(note);
-                    inner.version += 1;
-                    drop(inner);
+                    {
+                        let mut inner = shared.inner.lock().unwrap();
+                        inner.messages = messages;
+                        inner.notice.push(note);
+                    }
+                    release_maintenance(shared);
                     (200, json_type, state_json(shared).to_string())
                 }
-                Err(error) => (400, json_type, json!({"error": error}).to_string()),
+                Err(error) => {
+                    release_maintenance(shared);
+                    (400, json_type, json!({"error": error}).to_string())
+                }
             }
         }
         ("POST", "/api/save") => {
@@ -985,11 +1023,29 @@ fn enqueue(shared: &Arc<Shared>, text: String) {
         let mut inner = shared.inner.lock().unwrap();
         inner.queue.push(text);
         inner.version += 1;
-        if inner.busy {
+        if inner.busy || inner.maintenance {
             false
         } else {
             inner.busy = true;
             true
+        }
+    };
+    if start {
+        spawn_worker(shared.clone());
+    }
+}
+
+/// Clears the maintenance flag and starts a queued turn if one waited.
+fn release_maintenance(shared: &Arc<Shared>) {
+    let start = {
+        let mut inner = shared.inner.lock().unwrap();
+        inner.maintenance = false;
+        inner.version += 1;
+        if !inner.busy && !inner.queue.items.is_empty() {
+            inner.busy = true;
+            true
+        } else {
+            false
         }
     };
     if start {
@@ -1467,6 +1523,60 @@ mod tests {
         );
         assert!(inner.notice.iter().any(|line| line.contains("compacted")));
         drop(inner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_running_turn_blocks_compact_and_resume() {
+        let (shared, dir) = shared_with_config("web-busy");
+        shared.inner.lock().unwrap().busy = true;
+
+        let (status, _, _) = route(&shared, "POST", "/api/compact", &json!({}));
+        assert_eq!(status, 409, "compacting during a turn must be refused");
+        let (status, _, _) = route(
+            &shared,
+            "POST",
+            "/api/session",
+            &json!({"op": "resume", "name": "saved"}),
+        );
+        assert_eq!(status, 409, "resuming during a turn must be refused");
+        assert!(
+            !shared.inner.lock().unwrap().maintenance,
+            "a refused request must not keep the turn gate"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_compact_releases_the_turn_gate() {
+        use crate::test_support::{MockServer, Reply};
+        let dir = crate::test_support::temp_dir("web-compact-fail");
+        let mock = MockServer::start_dynamic(3, |_, _| Reply {
+            status: 500,
+            content_type: "application/json",
+            body: "{}".to_owned(),
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            json!({"base_url": mock.base_url, "model": "test", "api_key": "x"}).to_string(),
+        )
+        .unwrap();
+        let config = Config::discover(&dir).unwrap();
+        let shared = Arc::new(Shared::new(config, dir.clone(), None).unwrap());
+        {
+            let mut inner = shared.inner.lock().unwrap();
+            inner.messages.push(Message::user("first"));
+            inner.messages.push(Message::user("second"));
+        }
+
+        let (status, _, _) = route(&shared, "POST", "/api/compact", &json!({}));
+        assert_eq!(status, 400, "a provider failure must be reported");
+        assert!(
+            !shared.inner.lock().unwrap().maintenance,
+            "the failed request left the turn gate closed"
+        );
+        let (status, _, _) = route(&shared, "POST", "/api/compact", &json!({}));
+        assert_eq!(status, 400, "the next attempt must run, not report busy");
         let _ = std::fs::remove_dir_all(dir);
     }
 
