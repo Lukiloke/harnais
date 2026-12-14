@@ -412,7 +412,11 @@ function render(state) {
   const approval = $("approval");
   if (state.approval) {
     $("approval-command").textContent = state.approval;
+    // Typing must not land in the composer behind the overlay. Focus the
+    // safe answer once, when the prompt appears.
+    const appeared = approval.hidden;
     approval.hidden = false;
+    if (appeared) $("deny").focus();
   } else {
     approval.hidden = true;
   }
@@ -505,6 +509,8 @@ document.addEventListener("click", (event) => {
 // The composer is the only field the user types into; after a modal or a
 // button click, focus must come back or the next key goes nowhere.
 function focusComposer() {
+  // Never steal the keyboard from a pending approval.
+  if (!$("approval").hidden) return;
   $("input").focus();
 }
 
@@ -596,6 +602,12 @@ document.addEventListener("keydown", (event) => {
     closeThemeMenu();
     if (!$("confirm").hidden) {
       answerConfirm(false);
+      return;
+    }
+    // Same rule as the terminal shell: Escape is never consent.
+    if (!$("approval").hidden) {
+      event.preventDefault();
+      api("/api/approve", { allow: false }).then(() => refresh(true)).then(focusComposer);
       return;
     }
     $("drawer").hidden = true;

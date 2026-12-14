@@ -1537,6 +1537,22 @@ mod tests {
     }
 
     #[test]
+    fn the_approval_takes_the_keyboard_and_escape_denies() {
+        let (shared, dir) = shared_for_approval("web-approval-focus");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains("$(\"deny\").focus()"),
+            "the approval does not focus its safe answer"
+        );
+        assert!(
+            body.contains("!$(\"approval\").hidden"),
+            "Escape does not close the approval"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn query_parameters_are_read_by_name() {
         assert_eq!(
             query_param("token=deadbeef&x=1", "token"),
