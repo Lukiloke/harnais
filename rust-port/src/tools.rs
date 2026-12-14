@@ -715,6 +715,29 @@ mod tests {
     }
 
     #[test]
+    fn glob_patterns_match_relative_paths() {
+        assert!(glob_match("*.rs", "main.rs"));
+        assert!(glob_match("src/*.rs", "src/main.rs"));
+        assert!(glob_match("file?.txt", "file1.txt"));
+        assert!(!glob_match("*.rs", "src/main.rs"));
+        assert!(!glob_match("main.rs", "main.rs.bak"));
+    }
+
+    #[test]
+    fn grep_reports_line_numbers_and_no_matches() {
+        let dir = crate::test_support::temp_dir("grep");
+        let path = dir.join("notes.txt");
+        fs::write(&path, "alpha\nneedle here\n").unwrap();
+        let hits = grep_files("needle", Some(path.to_str().unwrap())).unwrap();
+        assert!(hits.contains(":2: needle here"), "{hits}");
+        assert_eq!(
+            grep_files("absent", Some(path.to_str().unwrap())).unwrap(),
+            "(no matches)"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn shell_truncates_from_the_front() {
         let output = truncate_tail("a".repeat(4100));
         assert!(output.starts_with("...[truncated, showing last 4000 of 4100 chars]"));

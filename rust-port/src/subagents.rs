@@ -56,6 +56,10 @@ pub struct AgentState {
 /// Keep a run from flooding the machine with workers.
 const MAX_ACTIVE_SUBAGENTS: usize = 4;
 
+fn at_capacity(active: usize) -> bool {
+    active >= MAX_ACTIVE_SUBAGENTS
+}
+
 struct AgentRecord {
     state: Arc<Mutex<AgentState>>,
     join: Option<JoinHandle<()>>,
@@ -146,7 +150,7 @@ impl SubagentManager {
                 let name = string_arg(args, "name").trim().to_owned();
                 let name = if name.is_empty() { "subagent" } else { &name };
                 let context = string_arg(args, "context").trim().to_owned();
-                if self.active_count() >= MAX_ACTIVE_SUBAGENTS {
+                if at_capacity(self.active_count()) {
                     return format!(
                         "(error: {MAX_ACTIVE_SUBAGENTS} subagents are already running; wait for one to finish)"
                     );
@@ -679,6 +683,14 @@ mod tests {
             assert_eq!(state.status, AgentStatus::Running);
             assert!(state.pending_command.is_none());
         }
+    }
+
+    #[test]
+    fn the_spawn_limit_is_four_active_agents() {
+        assert!(!at_capacity(0));
+        assert!(!at_capacity(3));
+        assert!(at_capacity(4));
+        assert!(at_capacity(5));
     }
 
     #[test]
