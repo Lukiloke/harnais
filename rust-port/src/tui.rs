@@ -1333,15 +1333,16 @@ fn render_prompt(
         .style(Style::default().bg(palette.surface).fg(palette.text));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let prompt = if meta.busy {
-        "  ⏳ working…  Ctrl+C to interrupt"
+    let (text, caret) = if meta.busy {
+        (
+            head_cells(
+                "  ⏳ working…  Ctrl+C to interrupt",
+                usize::from(inner.width),
+            ),
+            0,
+        )
     } else {
-        ""
-    };
-    let text = if meta.busy {
-        prompt.to_owned()
-    } else {
-        format!("  ❯ {input}")
+        prompt_row(input, cursor, usize::from(inner.width))
     };
     let mut lines = vec![Line::from(Span::styled(
         text,
@@ -1377,11 +1378,9 @@ fn render_prompt(
         inner,
     );
     if !meta.busy && inner.height > 0 {
-        let prefix = "  ❯ ".width();
-        let before = input.chars().take(cursor).collect::<String>();
         let x = inner
             .x
-            .saturating_add(u16::try_from(prefix + before.width()).unwrap_or(u16::MAX))
+            .saturating_add(u16::try_from(caret).unwrap_or(u16::MAX))
             .min(inner.right().saturating_sub(1));
         frame.set_cursor_position((x, inner.y));
     }
@@ -1465,6 +1464,68 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
         width,
         height,
     }
+}
+
+/// Keeps the first `max` cells of `text`, never splitting a wide character.
+fn head_cells(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for character in text.chars() {
+        let cells = character.width().unwrap_or(0);
+        if used + cells > max {
+            break;
+        }
+        out.push(character);
+        used += cells;
+    }
+    out
+}
+
+/// Keeps the last `max` cells of `text`, never splitting a wide character.
+fn tail_cells(text: &str, max: usize) -> String {
+    let mut used = 0;
+    let mut start = text.len();
+    for (index, character) in text.char_indices().rev() {
+        let cells = character.width().unwrap_or(0);
+        if used + cells > max {
+            break;
+        }
+        used += cells;
+        start = index;
+    }
+    text[start..].to_owned()
+}
+
+/// The prompt on one visual row and the caret column in cells.
+///
+/// Typing past the pane used to wrap the line while the caret stayed on the
+/// first row: the caret covered the wrong character and the extra rows hid the
+/// hint below. The row now scrolls sideways, so the caret and the text agree
+/// at any width.
+fn prompt_row(input: &str, cursor: usize, cols: usize) -> (String, usize) {
+    const PREFIX: &str = "  ❯ ";
+    let prefix_cells = PREFIX.width();
+    if cols <= prefix_cells {
+        let text = head_cells(PREFIX, cols);
+        let caret = text.width().saturating_sub(1).min(cols.saturating_sub(1));
+        return (text, caret);
+    }
+    let available = cols - prefix_cells;
+    let before: String = input.chars().take(cursor).collect();
+    let after: String = input.chars().skip(cursor).collect();
+    // One cell stays free for the caret itself.
+    let max_caret = available.saturating_sub(1);
+    let shown_before = if before.width() <= max_caret {
+        before
+    } else {
+        tail_cells(&before, max_caret)
+    };
+    let caret_in = shown_before.width();
+    let shown_after = head_cells(&after, available - caret_in);
+    (
+        format!("{PREFIX}{shown_before}{shown_after}"),
+        prefix_cells + caret_in,
+    )
 }
 
 fn truncate(text: &str, width: usize) -> String {
@@ -2417,6 +2478,49 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_prompt_keeps_the_caret_on_its_row() {
+        let input = "abcdefghijklmnop";
+        let (row, caret) = prompt_row(input, input.chars().count(), 12);
+        assert!(
+            row.width() <= 12,
+            "the prompt wraps and hides the hint: {row:?} is {} cells",
+            row.width()
+        );
+        assert!(caret < 12, "the caret is outside the pane: {caret}");
+        assert!(
+            row.ends_with("jklmnop"),
+            "the tail around the caret is gone: {row:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_prompt_does_not_scroll() {
+        let (row, caret) = prompt_row("abcdef", 2, 20);
+        assert_eq!(row, "  ❯ abcdef");
+        assert_eq!(caret, 6, "the caret must sit after the second character");
+    }
+
+    #[test]
+    fn a_wide_character_never_splits_at_the_edge() {
+        let (row, caret) = prompt_row("模型模型", 4, 12);
+        assert!(row.width() <= 12, "{row:?} is {} cells", row.width());
+        assert_eq!(row, "  ❯ 型模型");
+        assert_eq!(caret, 10);
+        let (row, caret) = prompt_row("模型abc", 2, 20);
+        assert_eq!(row, "  ❯ 模型abc");
+        assert_eq!(caret, 8);
+    }
+
+    #[test]
+    fn a_tiny_prompt_still_has_a_caret_inside_it() {
+        for cols in 1..=5usize {
+            let (row, caret) = prompt_row("typing", 3, cols);
+            assert!(row.width() <= cols, "{row:?} is wider than {cols}");
+            assert!(caret < cols, "caret {caret} is outside {cols} cells");
+        }
+    }
 
     #[test]
     fn a_typed_draft_survives_history_navigation() {
