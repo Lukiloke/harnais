@@ -106,11 +106,10 @@ fn run() -> Result<i32> {
         } else {
             web::DEFAULT_PORT
         };
-        let resume = if args.iter().any(|arg| arg == "--resume") {
-            Some(take_option(&mut args, "--resume"))
-        } else {
-            None
-        };
+        let resume = take_resume(&mut args);
+        if let Some(arg) = args.first() {
+            return usage_error(&format!("unexpected argument '{arg}'\n{WEB_USAGE}"));
+        }
         return web::run(config, directory, resume, port, open);
     }
     args.retain(|arg| arg != "--tui");
@@ -121,13 +120,12 @@ fn run() -> Result<i32> {
     {
         return usage_error(WEB_USAGE);
     }
-    let resume = if args.iter().any(|arg| arg == "--resume") {
-        Some(take_option(&mut args, "--resume"))
-    } else {
-        None
-    };
+    let resume = take_resume(&mut args);
     let classic = args.iter().any(|arg| arg == "--classic");
     args.retain(|arg| arg != "--yes" && arg != "--classic");
+    if let Some(arg) = args.first() {
+        return usage_error(&format!("unexpected argument '{arg}'\n{USAGE}"));
+    }
     // Keep the scrollback REPL for pipes, tests and `--classic`; a real
     // terminal gets the full-screen shell.
     if !classic && io::stdin().is_terminal() && io::stdout().is_terminal() {
@@ -146,6 +144,19 @@ const USAGE: &str = "usage: harnais                     web interface on 127.0.0
 fn version_requested(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--headless")
         && args.iter().any(|arg| arg == "--version" || arg == "-V")
+}
+
+/// Reads `--resume [name]`. A bare flag resumes the latest session and is
+/// consumed, so the leftover check does not reject it.
+fn take_resume(args: &mut Vec<String>) -> Option<Option<String>> {
+    if !args.iter().any(|arg| arg == "--resume") {
+        return None;
+    }
+    let value = take_option(args, "--resume");
+    if value.is_none() {
+        args.retain(|arg| arg != "--resume");
+    }
+    Some(value)
 }
 
 /// Removes `flag value` from the argument list. A missing value is reported by

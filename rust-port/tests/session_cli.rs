@@ -92,6 +92,31 @@ fn run(home: &Path, work: &Path, args: &[&str], input: &str) -> (String, String)
 }
 
 #[test]
+fn an_unknown_option_is_an_error_not_a_silent_web_start() {
+    let root = scratch("unknown-flag");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .args(["--bogus"])
+        .current_dir(&work)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("HARNESS_API_KEY", "test-key")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run harnais");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("unexpected argument '--bogus'"),
+        "the typo was not reported.\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
 fn resume_rename_remove_and_prune_work_through_the_binary() {
     let root = scratch("session-cli");
     let work = root.join("work");
