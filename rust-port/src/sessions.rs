@@ -542,10 +542,96 @@ fn timestamp(format: &str) -> String {
 }
 
 fn default_sessions_dir() -> PathBuf {
-    home_dir()
+    state_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".harnais")
         .join("sessions")
+}
+
+/// Overrides the state root (sessions and user skills). Tests and portable
+/// installs use it to keep everything under one directory.
+pub const STATE_DIR_ENV: &str = "HARNATS_STATE_DIR";
+
+/// Root for state: sessions and user skills. macOS uses Application Support,
+/// Linux and the BSDs follow `XDG_STATE_HOME` (default `~/.local/state`), and
+/// Windows keeps `~/.harnais` so an existing install does not move.
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    let home = home_dir();
+    let xdg = env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let overridden = env::var_os(STATE_DIR_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    state_dir_for(
+        home.as_deref(),
+        xdg.as_deref(),
+        overridden.as_deref(),
+        cfg!(target_os = "macos"),
+        cfg!(windows),
+    )
+}
+
+fn state_dir_for(
+    home: Option<&Path>,
+    xdg_state: Option<&Path>,
+    override_dir: Option<&Path>,
+    macos: bool,
+    windows: bool,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir {
+        return Some(dir.to_path_buf());
+    }
+    let home = home?;
+    if macos {
+        return Some(
+            home.join("Library")
+                .join("Application Support")
+                .join("harnais"),
+        );
+    }
+    if windows {
+        return Some(home.join(".harnais"));
+    }
+    Some(match xdg_state {
+        Some(xdg) => xdg.join("harnais"),
+        None => home.join(".local").join("state").join("harnais"),
+    })
+}
+
+/// Copies the old `~/.harnais` sessions and skills into the native state root
+/// once. Nothing is deleted, and an existing file in the new root wins.
+pub fn migrate_legacy_state() {
+    let Some(home) = home_dir() else {
+        return;
+    };
+    let legacy = home.join(".harnais");
+    let Some(state) = state_dir() else {
+        return;
+    };
+    if state == legacy {
+        return;
+    }
+    for part in ["sessions", "skills"] {
+        let _ = copy_missing(&legacy.join(part), &state.join(part));
+    }
+}
+
+fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_missing(&entry.path(), &target)?;
+        } else if kind.is_file() && !target.exists() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
@@ -582,6 +668,76 @@ mod tests {
     fn store() -> (SessionStore, PathBuf) {
         let path = temp_dir("sessions");
         (SessionStore::new(&path), path)
+    }
+
+    #[test]
+    fn the_state_dir_follows_the_host_convention() {
+        let home = Path::new("/home/ada");
+        let xdg = Path::new("/xdg/state");
+        let override_dir = Path::new("/opt/harnais");
+
+        assert_eq!(
+            state_dir_for(Some(home), Some(xdg), None, true, false),
+            Some(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("harnais")
+            )
+        );
+        assert_eq!(
+            state_dir_for(Some(home), Some(xdg), None, false, false),
+            Some(xdg.join("harnais"))
+        );
+        assert_eq!(
+            state_dir_for(Some(home), None, None, false, false),
+            Some(home.join(".local").join("state").join("harnais"))
+        );
+        assert_eq!(
+            state_dir_for(Some(home), Some(xdg), None, false, true),
+            Some(home.join(".harnais"))
+        );
+        assert_eq!(
+            state_dir_for(Some(home), Some(xdg), Some(override_dir), true, false),
+            Some(override_dir.to_path_buf())
+        );
+        assert_eq!(state_dir_for(None, None, None, false, false), None);
+    }
+
+    #[test]
+    fn legacy_sessions_are_copied_without_overwriting() {
+        let root = temp_dir("state-migration");
+        let legacy = root.join("legacy");
+        let state = root.join("state");
+        fs::create_dir_all(legacy.join("sessions")).unwrap();
+        fs::create_dir_all(legacy.join("skills").join("review")).unwrap();
+        fs::write(legacy.join("sessions").join("old.json"), "old").unwrap();
+        fs::write(legacy.join("sessions").join("kept.json"), "legacy").unwrap();
+        fs::write(
+            legacy.join("skills").join("review").join("SKILL.md"),
+            "skill",
+        )
+        .unwrap();
+        fs::create_dir_all(state.join("sessions")).unwrap();
+        fs::write(state.join("sessions").join("kept.json"), "native").unwrap();
+
+        for part in ["sessions", "skills"] {
+            copy_missing(&legacy.join(part), &state.join(part)).unwrap();
+        }
+
+        assert_eq!(
+            fs::read_to_string(state.join("sessions").join("old.json")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(state.join("sessions").join("kept.json")).unwrap(),
+            "native"
+        );
+        assert_eq!(
+            fs::read_to_string(state.join("skills").join("review").join("SKILL.md")).unwrap(),
+            "skill"
+        );
+        assert!(legacy.join("sessions").join("old.json").is_file());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

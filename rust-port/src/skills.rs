@@ -125,13 +125,25 @@ const OTHER_PROJECT_SKILL_DIRS: &[&str] = &[
 /// Directories searched for skills, least to most specific. Harnais roots come
 /// last so they win a name collision, and the project wins over the user.
 /// Claude Code, Codex, Cursor, Gemini CLI and Copilot use the same format.
-pub fn discovery_roots(directory: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+/// The native state root is searched after the legacy one, so a migrated copy
+/// wins a name collision while an un-migrated `~/.harnais` skill still loads.
+pub fn discovery_roots(
+    directory: &Path,
+    home: Option<&Path>,
+    state: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = home {
         for dir in OTHER_USER_SKILL_DIRS {
             roots.push(home.join(dir));
         }
         roots.push(home.join(".harnais").join("skills"));
+    }
+    if let Some(state) = state {
+        let native = state.join("skills");
+        if !roots.contains(&native) {
+            roots.push(native);
+        }
     }
     if let Some(exe_dir) = env::current_exe()
         .ok()
@@ -154,7 +166,11 @@ pub fn is_managed(path: &Path) -> bool {
 impl SkillStore {
     /// Loads user, executable-relative and project skills in that order.
     pub fn discover(directory: &Path) -> Self {
-        Self::from_roots(&discovery_roots(directory, home_dir().as_deref()))
+        Self::from_roots(&discovery_roots(
+            directory,
+            home_dir().as_deref(),
+            crate::sessions::state_dir().as_deref(),
+        ))
     }
 
     fn from_roots(roots: &[PathBuf]) -> Self {
@@ -1236,7 +1252,9 @@ mod tests {
         let root = temp_dir("skills-roots");
         let home = root.join("home");
         let project = root.join("project");
-        let roots = discovery_roots(&project, Some(&home));
+        let state = root.join("state");
+        let roots = discovery_roots(&project, Some(&home), Some(&state));
+        assert!(roots.contains(&state.join("skills")));
         assert!(roots.contains(&home.join(".claude").join("skills")));
         assert!(roots.contains(&home.join(".agents").join("skills")));
         assert!(roots.contains(&project.join(".claude").join("skills")));

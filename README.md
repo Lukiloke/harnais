@@ -161,7 +161,8 @@ session keeps going).
 ## Skills
 
 A skill is a prompt plus the permissions it may use, stored in
-`.harnais/skills/<name>/SKILL.md` in the project or `~/.harnais/skills/`:
+`.harnais/skills/<name>/SKILL.md` in the project, or in the user state
+directory (see Sessions). The old `~/.harnais/skills/` is still read:
 
 ```markdown
 ---
@@ -197,8 +198,14 @@ skill needs an explicit confirmation. Set `HARNATS_SKILLS_API` to use a mirror.
 
 ## Sessions
 
-Conversations are versioned JSON files under `~/.harnais/sessions/`, autosaved
-after every turn, with settings and the working directory travelling with them.
+Conversations and user skills live in the state directory:
+`~/Library/Application Support/harnais/` on macOS, `$XDG_STATE_HOME/harnais/`
+(default `~/.local/state/harnais/`) on Linux, and `~/.harnais/` on Windows.
+Set `HARNATS_STATE_DIR` to move it. On the first launch after the move,
+`~/.harnais/sessions` and `~/.harnais/skills` are copied there; nothing is
+deleted, and a file already in the new root wins. Sessions are versioned JSON
+files, autosaved after every turn, with settings and the working directory
+travelling with them.
 Writes are atomic, and a session cut in the middle of a tool call is repaired on
 load before it is sent back to the model. `/session rename` renames the current
 file, `/sessions rm <n>` deletes one, and old timestamped autosaves are pruned

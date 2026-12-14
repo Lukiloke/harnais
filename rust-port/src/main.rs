@@ -67,6 +67,7 @@ fn run() -> Result<i32> {
         return Ok(0);
     }
     let directory = env::current_dir().context("could not determine current directory")?;
+    sessions::migrate_legacy_state();
     let mut config = Config::discover(&directory)?;
     let headless = args.iter().any(|arg| arg == "--headless");
     if args.iter().any(|arg| arg == "--no-instructions") {
@@ -976,7 +977,7 @@ fn handle_skills(
         let skills = store.list();
         if skills.is_empty() {
             println!(
-                "{DIM}no skills — add .harnais/skills/<name>/SKILL.md in the project or ~/.harnais/skills\x1b[0m"
+                "{DIM}no skills — add .harnais/skills/<name>/SKILL.md in the project or the user state directory\x1b[0m"
             );
             return;
         }
