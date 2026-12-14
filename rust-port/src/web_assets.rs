@@ -202,6 +202,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
       <select class="chip input" id="thinking-input" aria-label="Thinking level" title="Thinking level">
         <option value="off">think off</option><option value="low">think low</option><option value="medium">think medium</option><option value="high">think high</option>
       </select>
+      <select class="chip input" id="permissions-input" aria-label="Permission mode" title="Permission mode">
+        <option value="allow">ask</option><option value="excluded">deny shell</option><option value="override">allow all</option>
+      </select>
       <span class="chip muted" id="cwd">cwd</span>
       <div class="theme-picker">
         <button class="chip theme-btn" id="theme-btn" aria-haspopup="listbox" aria-expanded="false" title="Theme">
@@ -333,6 +336,7 @@ function render(state) {
   setTheme(state.meta.theme);
   if (document.activeElement !== $("model-input")) $("model-input").value = state.meta.model;
   if (document.activeElement !== $("thinking-input")) $("thinking-input").value = state.meta.thinking;
+  if (document.activeElement !== $("permissions-input")) $("permissions-input").value = state.meta.permissions;
   $("cwd").textContent = state.meta.cwd;
   $("cwd").title = state.meta.cwd;
 
@@ -537,6 +541,9 @@ $("model-input").addEventListener("change", () => {
 });
 $("thinking-input").addEventListener("change", (event) => {
   changeSetting("/api/thinking", { level: event.target.value });
+});
+$("permissions-input").addEventListener("change", (event) => {
+  changeSetting("/api/permissions", { mode: event.target.value });
 });
 
 // The composer is the only field the user types into; after a modal or a

@@ -661,6 +661,30 @@ fn route(
             drop(inner);
             (200, json_type, state_json(shared).to_string())
         }
+        ("POST", "/api/permissions") => {
+            let Some(mode) =
+                crate::tools::PermissionMode::parse(body["mode"].as_str().unwrap_or_default())
+            else {
+                return (
+                    400,
+                    json_type,
+                    json!({"error": "unknown permission mode"}).to_string(),
+                );
+            };
+            let mut inner = shared.inner.lock().unwrap();
+            let directory = inner.directory.clone();
+            let saved = inner.config.save_permissions(mode, &directory);
+            inner.subagents.update_config(inner.config.clone());
+            inner.notice.push(match saved {
+                Ok(()) => format!("permissions: {mode} (saved)"),
+                Err(error) => format!(
+                    "cannot save permissions: {error:#}\npermissions: {mode} (this session only)"
+                ),
+            });
+            inner.version += 1;
+            drop(inner);
+            (200, json_type, state_json(shared).to_string())
+        }
         ("POST", "/api/save") => {
             {
                 let mut inner = shared.inner.lock().unwrap();
@@ -1261,6 +1285,33 @@ mod tests {
 
         let (status, _, _) = route(&shared, "POST", "/api/thinking", &json!({"level": "turbo"}));
         assert_eq!(status, 400, "an unknown level must be refused");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_permissions_route_updates_state_and_config() {
+        let (shared, dir) = shared_with_config("web-permissions");
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/permissions",
+            &json!({"mode": "excluded"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["meta"]["permissions"], "excluded");
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["permissions"], "excluded");
+
+        let (status, _, _) = route(
+            &shared,
+            "POST",
+            "/api/permissions",
+            &json!({"mode": "yolo"}),
+        );
+        assert_eq!(status, 400, "an unknown mode must be refused");
         let _ = std::fs::remove_dir_all(dir);
     }
 
