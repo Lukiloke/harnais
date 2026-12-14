@@ -375,6 +375,30 @@ fn the_window_option_is_rejected_with_the_terminal_shell() {
 }
 
 #[test]
+fn json_without_headless_is_a_usage_error() {
+    let root = scratch("json-usage-cli");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .args(["--json"])
+        .current_dir(&work)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("HARNATS_STATE_DIR", home.join(".harnais"))
+        .env("HARNESS_API_KEY", "test-key")
+        .output()
+        .expect("start harnais");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--json needs --headless"),
+        "--json alone did not report the usage error: {stderr}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn web_only_options_are_rejected_with_the_terminal_shell() {
     let root = scratch("usage-cli");
     let work = root.join("work");

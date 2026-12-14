@@ -81,13 +81,14 @@ harnais                                                     # native window (bro
 harnais --tui                                               # full-screen terminal shell
 harnais --classic                                           # old scrollback REPL
 harnais --web                                               # same page in the browser
-harnais --window                                            # same page in a native desktop window
+harnais --web                                               # the same page in the browser
 harnais --web --web-port 9000                               # pick the port
-harnais --no-open                                           # web interface without opening a browser
+harnais --no-open                                           # serve without opening anything
 harnais --resume [name]                                     # reopen a session
 harnais --model gpt-5 --no-instructions                     # one-run overrides
 harnais --headless "fix the failing tests"                  # one-shot task
 harnais --headless "refactor X" --context notes.md --permissions allow --yes
+harnais --headless "fix it" --json                          # one JSON object on stdout
 harnais --help
 harnais --version
 ```

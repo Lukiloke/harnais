@@ -81,11 +81,27 @@ fn run() -> Result<i32> {
     }
     if headless {
         let yes = args.iter().any(|arg| arg == "--yes");
+        let json = args.iter().any(|arg| arg == "--json");
         args.retain(|arg| arg != "--headless" && arg != "--yes");
         if yes {
             config = config.with_permissions(PermissionMode::Override);
         }
-        return run_headless_cli(args, config);
+        return match run_headless_cli(args, config, json) {
+            Ok(code) => Ok(code),
+            // Machine callers get one JSON object on stdout and a stable
+            // status, not the human error banner.
+            Err(error) if json => {
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": false, "error": format!("{error:#}")})
+                );
+                Ok(1)
+            }
+            Err(error) => Err(error),
+        };
+    }
+    if args.iter().any(|arg| arg == "--json") {
+        return usage_error(&format!("--json needs --headless\n{USAGE}"));
     }
     let tui = args.iter().any(|arg| arg == "--tui" || arg == "--classic");
     if args.iter().any(|arg| arg == "--web") && tui {
@@ -144,7 +160,7 @@ fn run() -> Result<i32> {
 }
 
 const HEADLESS_USAGE: &str =
-    "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
+    "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--json]";
 const WEB_USAGE: &str =
     "usage: harnais [--web|--window] [--web-port N] [--no-open] [--resume [name]] [--model name]";
 const USAGE: &str = "usage: harnais                     native window (the browser if the platform has no web view)\n       harnais --window [--web-port N] [--resume [name]] [--model name]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --classic [--resume [name]] [--model name] [--no-instructions]\n       harnais --tui [--resume [name]] [--model name] [--no-instructions]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
@@ -216,6 +232,7 @@ struct HeadlessArgs {
     permission: PermissionMode,
     context_path: Option<String>,
     task: String,
+    json: bool,
 }
 
 fn wants_help(args: &[String]) -> bool {
@@ -229,8 +246,10 @@ fn help_requested(args: &[String]) -> bool {
 }
 
 fn parse_headless_args(mut args: Vec<String>) -> Result<HeadlessArgs, String> {
-    // The mode flag selects the branch; it is not part of the task text.
+    // The mode flags select the branch; they are not part of the task text.
     args.retain(|arg| arg != "--headless");
+    let json = args.iter().any(|arg| arg == "--json");
+    args.retain(|arg| arg != "--json");
     let mut permission = PermissionMode::Override;
     if let Some(index) = args.iter().position(|arg| arg == "--permissions") {
         let parsed = args
@@ -258,10 +277,11 @@ fn parse_headless_args(mut args: Vec<String>) -> Result<HeadlessArgs, String> {
         permission,
         context_path,
         task: args.join(" "),
+        json,
     })
 }
 
-fn run_headless_cli(args: Vec<String>, config: Config) -> Result<i32> {
+fn run_headless_cli(args: Vec<String>, config: Config, json: bool) -> Result<i32> {
     let options = match parse_headless_args(args) {
         Ok(options) => options,
         Err(message) => return usage_error(&message),
@@ -285,12 +305,22 @@ fn run_headless_cli(args: Vec<String>, config: Config) -> Result<i32> {
         eprintln!("waiting for subagents…");
         subagents.wait_all();
     }
-    println!();
-    println!("{summary}");
-    eprintln!(
-        "\n[headless: done in {:.0}s]",
-        started.elapsed().as_secs_f64()
-    );
+    let seconds = started.elapsed().as_secs_f64();
+    if json || options.json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "summary": summary,
+                "model": config.model,
+                "duration_seconds": seconds,
+            })
+        );
+    } else {
+        println!();
+        println!("{summary}");
+        eprintln!("\n[headless: done in {seconds:.0}s]");
+    }
     Ok(0)
 }
 
@@ -1397,6 +1427,15 @@ mod tests {
         let headless_task = args(&["--headless", "fix", "the", "--help", "flag"]);
         assert!(!help_requested(&headless_task));
         assert!(help_requested(&args(&["--help"])));
+    }
+
+    #[test]
+    fn headless_json_is_an_option_not_task_text() {
+        let parsed = parse_headless_args(args(&["--headless", "--json", "fix", "it"]))
+            .expect("valid arguments");
+        assert!(parsed.json);
+        assert_eq!(parsed.task, "fix it");
+        assert!(!parse_headless_args(args(&["fix", "it"])).unwrap().json);
     }
 
     #[test]
