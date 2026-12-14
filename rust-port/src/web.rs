@@ -704,6 +704,8 @@ fn route(
                     inner.messages = vec![Message::system(SYSTEM)];
                     inner.autosave = None;
                     inner.active_skill = None;
+                    // The command log belongs to the old conversation too.
+                    inner.activity.clear();
                     inner.notice.push("new session".to_owned());
                     inner.version += 1;
                     drop(inner);
@@ -757,6 +759,8 @@ fn route(
                             // A skill belongs to the conversation that chose it.
                             // Keeping it would push its prompt onto the resumed one.
                             inner.active_skill = None;
+                            // The command log belongs to the old conversation too.
+                            inner.activity.clear();
                             inner.autosave = path
                                 .file_name()
                                 .map(|file| file.to_string_lossy().into_owned());
@@ -1571,6 +1575,51 @@ mod tests {
         );
         assert!(inner.notice.iter().any(|line| line.contains("compacted")));
         drop(inner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_session_switch_clears_the_previous_activity() {
+        let (shared, dir) = shared_with_config("web-activity");
+        {
+            let mut inner = shared.inner.lock().unwrap();
+            inner
+                .store
+                .save(
+                    &[Message::user("saved")],
+                    "saved.json",
+                    &SessionSettings::default(),
+                )
+                .unwrap();
+            inner.activity.push("$ old command".to_owned());
+        }
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/session",
+            &json!({"op": "resume", "name": "saved"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            state["activity"].as_array().unwrap().is_empty(),
+            "resume kept the commands from the previous conversation: {body}"
+        );
+
+        shared
+            .inner
+            .lock()
+            .unwrap()
+            .activity
+            .push("$ another command".to_owned());
+        let (status, _, body) = route(&shared, "POST", "/api/session", &json!({"op": "new"}));
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            state["activity"].as_array().unwrap().is_empty(),
+            "a new session kept the commands from the previous one: {body}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
