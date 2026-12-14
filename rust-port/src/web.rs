@@ -1539,6 +1539,29 @@ mod tests {
     }
 
     #[test]
+    fn the_custom_pickers_drive_the_hidden_selects() {
+        let page = crate::web_assets::PAGE;
+        for name in ["thinking", "permissions"] {
+            assert!(
+                page.contains(&format!("id=\"{name}-menu\"")),
+                "the {name} picker needs a styled menu"
+            );
+            assert!(
+                page.contains(&format!("id=\"{name}-btn\"")),
+                "the {name} picker needs a visible button"
+            );
+        }
+        assert!(
+            page.contains("select.dispatchEvent(new Event(\"change\""),
+            "choosing a styled option must fire the select change handler"
+        );
+        assert!(
+            !page.contains("<select class=\"chip input\" id=\"thinking-input\""),
+            "the native select must stay hidden behind the styled picker"
+        );
+    }
+
+    #[test]
     fn the_compact_route_replaces_the_history_with_a_summary() {
         use crate::test_support::{MockServer, Reply};
         let dir = crate::test_support::temp_dir("web-compact");

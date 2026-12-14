@@ -39,56 +39,70 @@ body{
     linear-gradient(160deg, var(--bg1), var(--bg2));
   background-attachment:fixed;
 }
-.app{max-width:1280px;margin:0 auto;padding:18px;display:flex;flex-direction:column;gap:14px;height:100vh;overflow-x:clip}
+/* Scrollbars: thin, themed, and quiet until hovered. */
+*{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 42%,transparent) transparent}
+*::-webkit-scrollbar{width:10px;height:10px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--muted) 32%,transparent);border:3px solid transparent;background-clip:content-box;border-radius:999px}
+*::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--accent) 55%,transparent);background-clip:content-box}
+button:focus-visible,input:focus-visible,textarea:focus-visible,[role="button"]:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 70%,transparent);outline-offset:2px}
+.app{max-width:1440px;margin:0 auto;padding:22px;display:flex;flex-direction:column;gap:16px;height:100vh;overflow-x:clip}
 .glass{
   background:var(--glass); border:1px solid var(--stroke); border-radius:var(--radius);
   backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%);
   box-shadow:0 18px 50px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08);
 }
-.bar{position:relative;z-index:60;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:.2px}
-.dot{width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent)}
-.tag{font-size:11px;text-transform:uppercase;letter-spacing:.14em;color:var(--muted)}
+.bar{position:relative;z-index:60;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 18px}
+.brand{display:flex;align-items:center;gap:11px;font-weight:650;font-size:15.5px;letter-spacing:.2px}
+.dot{width:11px;height:11px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 14%,transparent),0 0 18px var(--accent)}
+.tag{font-size:10px;text-transform:uppercase;letter-spacing:.16em;color:var(--muted);padding:3px 7px;border-radius:999px;border:1px solid var(--stroke);background:var(--glass2)}
 .chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
-.chip{font-size:12px;padding:5px 10px;border-radius:999px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text)}
+.chip{font-size:12px;padding:6px 11px;border-radius:999px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text)}
 .chip.muted{color:var(--muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-select.chip{appearance:none;cursor:pointer}
-button.chip{cursor:pointer}
-.theme-picker{position:relative}
-.theme-btn{display:flex;align-items:center;gap:7px;padding:5px 10px;cursor:pointer}
-.theme-btn .caret{font-size:9px;color:var(--muted);margin-left:2px}
+button.chip{cursor:pointer;transition:border-color .15s ease,background .15s ease,transform .1s ease}
+button.chip:hover{border-color:color-mix(in srgb,var(--accent) 60%,var(--stroke))}
+button.chip:active{transform:translateY(1px)}
+.theme-picker,.pick{position:relative;display:inline-flex}
+.theme-btn,.pick-btn{display:flex;align-items:center;gap:7px;padding:6px 11px;cursor:pointer}
+.pick-btn{justify-content:space-between;min-width:96px}
+.theme-btn .caret,.pick-btn .caret{font-size:9px;color:var(--muted);margin-left:2px;transition:transform .15s ease}
+button[aria-expanded="true"] .caret{transform:rotate(180deg)}
 .swatch{width:12px;height:12px;border-radius:50%;border:1px solid rgba(255,255,255,.35);display:inline-block;flex:none}
 .swatch.orbit{background:linear-gradient(135deg,#67e8f9,#a78bfa)}
 .swatch.atelier{background:linear-gradient(135deg,#aa5239,#6a704a)}
 .swatch.flux{background:linear-gradient(135deg,#aaff50,#5af0aa)}
 .chip.input{font:inherit;font-size:12px;color:var(--text);background:var(--glass2);border:1px solid var(--stroke);border-radius:999px;padding:6px 10px;min-width:0}
 #model-input{width:150px}
-#thinking-input{cursor:pointer}
-.chip.input:focus{outline:none;border-color:var(--accent)}
-.theme-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:50;width:230px;padding:6px;border-radius:16px;background:color-mix(in srgb,var(--bg2) 94%,transparent);border:1px solid var(--stroke);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:2px}
-.theme-menu[hidden]{display:none}
-.theme-option{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:11px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer}
-.theme-option:hover,.theme-option[aria-selected="true"]{background:color-mix(in srgb,var(--accent) 14%,transparent)}
-.theme-option b{display:block;font-size:13px;font-weight:650}
-.theme-option small{display:block;color:var(--muted);font-size:11px}
-.theme-option .check{margin-left:auto;color:var(--accent);opacity:0;font-size:12px}
-.theme-option[aria-selected="true"] .check{opacity:1}
-main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:0;flex:1}
+.native-pick{display:none}
+.chip.input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.theme-menu,.pick-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:50;width:236px;padding:6px;border-radius:16px;background:color-mix(in srgb,var(--bg2) 96%,transparent);border:1px solid var(--stroke);backdrop-filter:blur(20px);box-shadow:0 20px 50px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:2px;animation:pop .12s ease-out}
+@keyframes pop{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.theme-menu[hidden],.pick-menu[hidden]{display:none}
+.pick-menu{width:252px}
+.theme-option,.pick-option{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:11px;background:transparent;color:var(--text);font:inherit;text-align:left;cursor:pointer;outline:none}
+.theme-option:hover,.theme-option[aria-selected="true"],.pick-option:hover,.pick-option[aria-selected="true"],.pick-option:focus-visible{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.pick-option:focus-visible{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent)}
+.theme-option b,.pick-option b{display:block;font-size:13px;font-weight:650}
+.theme-option small,.pick-option small{display:block;color:var(--muted);font-size:11px}
+.theme-option .check,.pick-option .check{margin-left:auto;color:var(--accent);opacity:0;font-size:12px}
+.theme-option[aria-selected="true"] .check,.pick-option[aria-selected="true"] .check{opacity:1}
+main{display:grid;grid-template-columns:minmax(0,1fr) 344px;gap:16px;min-height:0;flex:1}
 .chat{display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.messages{padding:18px 18px 6px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1}
+.messages{padding:22px 22px 8px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;flex:1;scroll-behavior:smooth}
 .messages[hidden]{display:none}
-.welcome{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:30px;gap:10px}
+.welcome{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:34px 26px;gap:12px}
 .welcome[hidden]{display:none}
-.welcome h1{margin:0;font-size:clamp(26px,4vw,40px);letter-spacing:-.02em;background:linear-gradient(120deg,var(--text),var(--accent) 55%,var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
-.welcome p{margin:0;max-width:46ch;color:var(--muted);font-size:13.5px}
-.suggestions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:14px}
-.suggestions button{border:1px solid var(--stroke);background:var(--glass2);color:var(--text);border-radius:999px;padding:8px 14px;font:inherit;font-size:13px;cursor:pointer}
-.suggestions button:hover{border-color:var(--accent);transform:translateY(-1px)}
-.msg{max-width:88%;padding:11px 14px;border-radius:16px;border:1px solid var(--stroke);white-space:pre-wrap;word-break:break-word}
-.msg.user{align-self:flex-end;background:color-mix(in srgb, var(--accent) 16%, var(--glass2));border-bottom-right-radius:6px}
+.kicker{font-size:10.5px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);padding:5px 11px;border-radius:999px;border:1px solid var(--stroke);background:var(--glass2)}
+.welcome h1{margin:0;font-size:clamp(28px,4vw,44px);line-height:1.1;letter-spacing:-.025em;background:linear-gradient(120deg,var(--text),var(--accent) 55%,var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.welcome p{margin:0;max-width:48ch;color:var(--muted);font-size:13.5px}
+.suggestions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:16px}
+.suggestions button{border:1px solid var(--stroke);background:var(--glass2);color:var(--text);border-radius:999px;padding:9px 15px;font:inherit;font-size:12.5px;cursor:pointer;transition:border-color .15s ease,transform .15s ease,box-shadow .15s ease}
+.suggestions button:hover{border-color:var(--accent);transform:translateY(-1px);box-shadow:0 8px 22px rgba(0,0,0,.22)}
+.msg{max-width:88%;padding:12px 15px;border-radius:18px;border:1px solid var(--stroke);white-space:pre-wrap;word-break:break-word;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.msg.user{align-self:flex-end;background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 22%,var(--glass2)),color-mix(in srgb,var(--accent) 9%,var(--glass2)));border-color:color-mix(in srgb,var(--accent) 30%,var(--stroke));border-bottom-right-radius:6px}
 .msg.assistant{align-self:flex-start;background:var(--glass2);border-bottom-left-radius:6px}
-.msg.tool{align-self:stretch;max-width:100%;font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);background:color-mix(in srgb, var(--accent2) 8%, transparent)}
-.msg .who{display:block;font:600 10.5px/1 ui-sans-serif;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.msg.tool{align-self:stretch;max-width:100%;font:12.5px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);background:color-mix(in srgb, var(--accent2) 7%, transparent);border-left:2px solid color-mix(in srgb,var(--accent2) 45%,transparent);box-shadow:none}
+.msg .who{display:block;font:600 10px/1 ui-sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
 .msg strong{font-weight:650;color:var(--text)}
 .msg em{font-style:italic}
 .msg code{padding:1px 5px;border-radius:6px;background:rgba(0,0,0,.28);font:12.5px/1.5 ui-monospace,Consolas,monospace}
@@ -107,33 +121,58 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .icon{border:1px solid var(--stroke);background:var(--glass2);color:var(--text);border-radius:9px;width:26px;height:26px;cursor:pointer;line-height:1}
 .icon:hover{border-color:var(--accent)}
 .qcard textarea{flex:1;min-width:0;width:100%;min-height:52px;resize:vertical;border-radius:10px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:7px 9px;font:inherit}
-.composer{padding:12px 14px 14px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:8px}
+.composer{padding:14px 16px 16px;border-top:1px solid var(--stroke);display:flex;flex-direction:column;gap:9px;background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--bg1) 22%,transparent))}
 .composer textarea{
-  width:100%;min-height:52px;max-height:220px;resize:none;padding:12px 14px;border-radius:16px;
-  border:1px solid var(--stroke);background:var(--glass2);color:var(--text);font:inherit;outline:none;
+  width:100%;min-height:56px;max-height:220px;resize:none;padding:13px 15px;border-radius:16px;
+  border:1px solid var(--stroke);background:color-mix(in srgb,var(--bg1) 30%,var(--glass2));color:var(--text);font:inherit;line-height:1.5;outline:none;transition:border-color .15s ease,box-shadow .15s ease;
 }
-.composer textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)}
+.composer textarea::placeholder{color:color-mix(in srgb,var(--muted) 75%,transparent)}
+.composer textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent)}
 .composer-actions{display:flex;align-items:center;gap:10px}
-.hint{flex:1;color:var(--muted);font-size:12px}
-.btn{border-radius:12px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:8px 14px;cursor:pointer;font:inherit}
-.btn:hover{border-color:var(--accent)}
-.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--on-accent);border:none;font-weight:650}
-.btn.ghost{color:var(--text);opacity:.78}
-.btn.ghost:hover{opacity:1}
-.side{display:flex;flex-direction:column;gap:14px;min-height:0;overflow-y:auto;min-width:0}
-.panel{padding:14px 16px;overflow:hidden}
-.panel h2{margin:0 0 10px;font:600 11px/1 ui-sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
-.panel .row{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:3px 0}
-.panel .row span:last-child{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
-.panel .item{font-size:12.5px;color:var(--muted);padding:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.panel .empty{color:var(--muted);font-size:12.5px}
+.hint{flex:1;color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{border-radius:12px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);padding:9px 16px;cursor:pointer;font:inherit;font-size:13.5px;transition:border-color .15s ease,box-shadow .15s ease,transform .1s ease,opacity .15s ease}
+.btn:hover{border-color:color-mix(in srgb,var(--accent) 65%,var(--stroke))}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--on-accent);border:none;font-weight:650;box-shadow:0 10px 24px color-mix(in srgb,var(--accent) 22%,transparent)}
+.btn.primary:hover{box-shadow:0 12px 30px color-mix(in srgb,var(--accent) 32%,transparent)}
+.btn.ghost{color:var(--text);opacity:.82}
+.btn.ghost:hover{opacity:1;background:var(--glass)}
+#compact-btn,#new-session{width:100%;margin:8px 0 4px;text-align:center}
+#new-session{border-style:dashed;color:var(--muted);margin-bottom:10px}
+#new-session:hover{color:var(--text)}
+.side{display:flex;flex-direction:column;gap:16px;min-height:0;overflow-y:auto;min-width:0;padding-right:2px}
+.panel{padding:16px 18px;overflow:hidden}
+.panel h2{display:flex;align-items:center;gap:8px;margin:0 0 12px;font:600 10.5px/1 ui-sans-serif;letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.panel h2::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.85}
+.panel .row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:13px;padding:6px 0;border-bottom:1px solid color-mix(in srgb,var(--stroke) 45%,transparent)}
+.panel .row:last-of-type{border-bottom:0}
+.panel .row span:first-child{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);flex:none}
+.panel .row span:last-child{color:var(--text);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:64%;font-variant-numeric:tabular-nums}
+.panel .item{font-size:12.5px;color:var(--muted);padding:4px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.panel .item.session{padding:7px 10px;margin:2px 0;border-radius:10px;border:1px solid transparent;color:var(--text);cursor:pointer;transition:background .15s ease,border-color .15s ease,transform .1s ease}
+.panel .item.session:hover{background:var(--glass2);border-color:var(--stroke);transform:translateX(2px)}
+.panel .item.session::after{content:"→";float:right;margin-left:8px;color:var(--accent);opacity:0;transition:opacity .15s ease}
+.panel .item.session:hover::after{opacity:1}
+.panel .item.skill-name::before{content:"◇";margin-right:7px;color:color-mix(in srgb,var(--accent2) 70%,var(--muted));font-size:10px}
+#activity .item{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:color-mix(in srgb,var(--text) 82%,var(--muted));border-bottom:1px solid color-mix(in srgb,var(--stroke) 35%,transparent);overflow-wrap:anywhere;white-space:normal}
+#activity .item:last-child{border-bottom:0}
+.panel .list{max-height:230px;overflow-y:auto;padding-right:2px;margin-top:2px}
+#skills .list{max-height:150px}
+.panel .empty{color:var(--muted);font-size:12.5px;font-style:italic}
 .overlay{position:fixed;inset:0;background:rgba(3,6,14,.55);backdrop-filter:blur(6px);display:grid;place-items:center;z-index:80}
 .overlay[hidden],.drawer[hidden]{display:none}
 /* A long command must scroll inside the box, not push the buttons off screen. */
-.modal{width:min(560px,92vw);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;padding:20px;border-radius:22px;background:var(--glass2);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45)}
-.modal h3{margin:0 0 10px;font-size:15px;flex-shrink:0}
-.modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace;min-height:0;overflow-y:auto;flex-shrink:1}
+.modal{width:min(580px,92vw);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;padding:22px;border-radius:24px;background:color-mix(in srgb,var(--bg2) 92%,transparent);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+.modal h3{margin:0;font-size:16px;flex-shrink:0;letter-spacing:-.01em}
+.modal-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px;flex-shrink:0}
+.modal-icon{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:12px;font:700 15px/1 ui-sans-serif;color:var(--danger);background:color-mix(in srgb,var(--danger) 14%,transparent);border:1px solid color-mix(in srgb,var(--danger) 38%,transparent)}
+.modal-head p{margin:3px 0 0;font-size:12.5px;color:var(--muted)}
+.modal pre{margin:0 0 12px;padding:13px 14px;border-radius:14px;border:1px solid var(--stroke);background:color-mix(in srgb,var(--bg1) 55%,transparent);white-space:pre-wrap;word-break:break-word;font:12.5px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;min-height:0;overflow-y:auto;flex-shrink:1}
+.modal-hint{margin:0 0 14px;font-size:11px;letter-spacing:.02em;color:var(--muted);text-align:right;flex-shrink:0}
 .modal .actions{display:flex;gap:10px;justify-content:flex-end;flex-shrink:0}
+.modal .actions .btn{padding:10px 18px}
+.btn.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 35%,var(--stroke))}
+.btn.danger:hover{background:color-mix(in srgb,var(--danger) 10%,transparent);border-color:var(--danger)}
 .modal .actions .btn.ghost{color:var(--text)}
 #confirm{z-index:90}
 /* Above the top bar, or its header and close button disappear under it. */
@@ -158,7 +197,16 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .badge.dangerous{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 60%,transparent)}
 .findings{margin:8px 0 0;padding-left:16px;font-size:12px;color:var(--muted)}
 .findings li{margin:2px 0}
-.notice{font-size:12px;color:var(--muted);padding:2px 0}
+.notice{font-size:12px;color:var(--text);padding:7px 10px;margin-bottom:6px;border-radius:10px;border:1px solid var(--stroke);background:color-mix(in srgb,var(--accent2) 8%,transparent);overflow-wrap:anywhere}
+.notice:last-child{margin-bottom:0}
+
+/* A small status dot in front of the permission mode: amber asks, green is
+   read-only, red never asks. The label itself stays readable in every theme. */
+#permissions-btn .pick-label::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:1px;background:var(--muted)}
+body[data-permissions="allow"] #permissions-btn .pick-label::before{background:#f0c674}
+body[data-permissions="excluded"] #permissions-btn .pick-label::before{background:var(--ok)}
+body[data-permissions="override"] #permissions-btn .pick-label::before{background:var(--danger)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media (max-width:900px){
   body{overflow:hidden}
   main{grid-template-columns:1fr;min-height:0}
@@ -199,12 +247,33 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
     <div class="brand"><span class="dot"></span> harnais <span class="tag">web</span></div>
     <div class="chips">
       <input class="chip input" id="model-input" aria-label="Model" spellcheck="false" autocomplete="off">
-      <select class="chip input" id="thinking-input" aria-label="Thinking level" title="Thinking level">
-        <option value="off">think off</option><option value="low">think low</option><option value="medium">think medium</option><option value="high">think high</option>
-      </select>
-      <select class="chip input" id="permissions-input" aria-label="Permission mode" title="Permission mode">
-        <option value="allow">ask</option><option value="excluded">deny shell</option><option value="override">allow all</option>
-      </select>
+      <div class="pick" id="thinking-pick">
+        <button type="button" class="chip pick-btn" id="thinking-btn" aria-haspopup="listbox" aria-expanded="false" title="Thinking level">
+          <span class="pick-label" id="thinking-label">think off</span><span class="caret">▾</span>
+        </button>
+        <select class="native-pick" id="thinking-input" aria-label="Thinking level" tabindex="-1">
+          <option value="off">think off</option><option value="low">think low</option><option value="medium">think medium</option><option value="high">think high</option>
+        </select>
+        <div class="pick-menu" id="thinking-menu" role="listbox" aria-label="Thinking level" hidden>
+          <button type="button" class="pick-option" role="option" data-value="off"><span><b>Off</b><small>Answer straight away</small></span><span class="check">✓</span></button>
+          <button type="button" class="pick-option" role="option" data-value="low"><span><b>Low</b><small>Quick reasoning</small></span><span class="check">✓</span></button>
+          <button type="button" class="pick-option" role="option" data-value="medium"><span><b>Medium</b><small>Balanced effort</small></span><span class="check">✓</span></button>
+          <button type="button" class="pick-option" role="option" data-value="high"><span><b>High</b><small>Deep reasoning</small></span><span class="check">✓</span></button>
+        </div>
+      </div>
+      <div class="pick" id="permissions-pick">
+        <button type="button" class="chip pick-btn" id="permissions-btn" aria-haspopup="listbox" aria-expanded="false" title="Permission mode">
+          <span class="pick-label" id="permissions-label">ask</span><span class="caret">▾</span>
+        </button>
+        <select class="native-pick" id="permissions-input" aria-label="Permission mode" tabindex="-1">
+          <option value="allow">ask</option><option value="excluded">deny shell</option><option value="override">allow all</option>
+        </select>
+        <div class="pick-menu" id="permissions-menu" role="listbox" aria-label="Permission mode" hidden>
+          <button type="button" class="pick-option" role="option" data-value="allow"><span><b>Ask</b><small>Confirm each shell command</small></span><span class="check">✓</span></button>
+          <button type="button" class="pick-option" role="option" data-value="excluded"><span><b>Deny shell</b><small>Native file tools only</small></span><span class="check">✓</span></button>
+          <button type="button" class="pick-option" role="option" data-value="override"><span><b>Allow all</b><small>Never ask for a command</small></span><span class="check">✓</span></button>
+        </div>
+      </div>
       <span class="chip muted" id="cwd">cwd</span>
       <div class="theme-picker">
         <button class="chip theme-btn" id="theme-btn" aria-haspopup="listbox" aria-expanded="false" title="Theme">
@@ -222,6 +291,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
   <main>
     <section class="chat glass">
       <div class="welcome" id="welcome">
+        <span class="kicker">Local agent · your repository</span>
         <h1>What should we build?</h1>
         <p>harnais reads the repo, runs tools and keeps the transcript. Messages typed while it works wait in the queue, ready to edit.</p>
         <div class="suggestions">
@@ -255,10 +325,14 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 
 <div class="overlay" id="approval" hidden>
   <div class="modal">
-    <h3>Approval required</h3>
+    <div class="modal-head">
+      <span class="modal-icon" aria-hidden="true">!</span>
+      <div><h3>Approval required</h3><p>harnais wants to run this command in your repository.</p></div>
+    </div>
     <pre id="approval-command"></pre>
+    <p class="modal-hint">Esc denies · Tab moves between answers</p>
     <div class="actions">
-      <button class="btn ghost" id="deny">Deny</button>
+      <button class="btn ghost danger" id="deny">Deny</button>
       <button class="btn ghost" id="allow-always" title="Do not ask again for this exact command in this session">Always allow</button>
       <button class="btn primary" id="allow">Allow once</button>
     </div>
@@ -334,10 +408,13 @@ function nearBottom(el) {
 
 function render(state) {
   document.body.dataset.theme = state.meta.theme;
+  document.body.dataset.permissions = state.meta.permissions;
   setTheme(state.meta.theme);
   if (document.activeElement !== $("model-input")) $("model-input").value = state.meta.model;
   if (document.activeElement !== $("thinking-input")) $("thinking-input").value = state.meta.thinking;
   if (document.activeElement !== $("permissions-input")) $("permissions-input").value = state.meta.permissions;
+  syncPickLabel("thinking");
+  syncPickLabel("permissions");
   $("cwd").textContent = state.meta.cwd;
   $("cwd").title = state.meta.cwd;
 
@@ -421,18 +498,20 @@ function render(state) {
   const current = state.meta.session ? state.meta.session.replace(/\.json$/, "") : "current";
   $("sessions").innerHTML =
     '<button class="btn ghost" id="new-session" title="Start a new conversation">New session</button>' +
-    row("current", current) +
+    row("session", current) +
+    '<div class="list">' +
     (state.meta.sessions.length
       ? state.meta.sessions
           .map((file) => {
             const label = file.replace(/\.json$/, "");
-            return '<div class="item session" data-session="' + escapeHtml(label) + '" title="Resume this session">· ' + escapeHtml(label) + "</div>";
+            return '<div class="item session" data-session="' + escapeHtml(label) + '" title="Resume this session">' + escapeHtml(label) + "</div>";
           })
           .join("")
-      : '<div class="empty">No saved sessions.</div>');
+      : '<div class="empty">No saved sessions.</div>') +
+    "</div>";
 
   $("skills").innerHTML = state.meta.skills.length
-    ? state.meta.skills.map((name) => '<div class="item">· ' + escapeHtml(name) + "</div>").join("")
+    ? '<div class="list">' + state.meta.skills.map((name) => '<div class="item skill-name">' + escapeHtml(name) + "</div>").join("") + "</div>"
     : '<div class="empty">No skills discovered.</div>';
 
   $("notice").innerHTML = state.notice.length
@@ -537,8 +616,79 @@ $("theme-menu").addEventListener("click", async (event) => {
   }
   focusComposer();
 });
+function closePicks() {
+  document.querySelectorAll(".pick").forEach((pick) => {
+    const menu = pick.querySelector(".pick-menu");
+    const btn = pick.querySelector(".pick-btn");
+    if (menu) menu.hidden = true;
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  });
+}
+function syncPickLabel(name) {
+  const select = $(name + "-input");
+  const label = $(name + "-label");
+  const menu = $(name + "-menu");
+  if (!select) return;
+  const option = select.selectedOptions[0];
+  if (label && option) label.textContent = option.textContent;
+  if (menu) {
+    menu.querySelectorAll(".pick-option").forEach((item) => {
+      item.setAttribute("aria-selected", String(item.dataset.value === select.value));
+    });
+  }
+}
+function setupPick(name) {
+  const btn = $(name + "-btn");
+  const menu = $(name + "-menu");
+  const select = $(name + "-input");
+  if (!btn || !menu || !select) return;
+  const close = () => {
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+  };
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = menu.hidden;
+    closePicks();
+    closeThemeMenu();
+    menu.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    const items = [...menu.querySelectorAll(".pick-option")];
+    const current = items.find((item) => item.dataset.value === select.value) || items[0];
+    if (current) current.focus();
+  });
+  menu.addEventListener("click", (event) => {
+    const option = event.target.closest(".pick-option");
+    if (!option) return;
+    const changed = select.value !== option.dataset.value;
+    select.value = option.dataset.value;
+    syncPickLabel(name);
+    close();
+    btn.focus();
+    if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      close();
+      btn.focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const items = [...menu.querySelectorAll(".pick-option")];
+    const index = items.indexOf(document.activeElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    items[(index + step + items.length) % items.length].focus();
+  });
+  syncPickLabel(name);
+}
+setupPick("thinking");
+setupPick("permissions");
 document.addEventListener("click", (event) => {
   if (!$("theme-menu").hidden && !event.target.closest(".theme-picker")) closeThemeMenu();
+  if (!event.target.closest(".pick")) closePicks();
 });
 
 async function changeSetting(path, body) {
@@ -717,6 +867,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Escape") {
     closeThemeMenu();
+    closePicks();
     if (!$("confirm").hidden) {
       answerConfirm(false);
       return;
