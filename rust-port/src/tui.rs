@@ -516,15 +516,21 @@ impl Screen {
     }
 }
 
+/// Puts the terminal back in a usable state. Safe to call twice: the panic
+/// hook and `Screen::drop` both use it.
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let _ = execute!(
+        io::stdout(),
+        LeaveAlternateScreen,
+        DisableMouseCapture,
+        Show
+    );
+}
+
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let _ = execute!(
-            self.terminal.backend_mut(),
-            LeaveAlternateScreen,
-            DisableMouseCapture,
-            Show
-        );
+        restore_terminal();
         let _ = self.terminal.show_cursor();
     }
 }
@@ -2370,6 +2376,13 @@ pub fn run(
     directory: PathBuf,
     startup_resume: Option<Option<String>>,
 ) -> Result<i32> {
+    // A panic would leave the shell in raw mode on the alternate screen. Put
+    // it back before the default hook prints the message.
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        previous_hook(info);
+    }));
     let mut app = App::new(config, directory, startup_resume)
         .context("could not start the full-screen interface")?;
     app.run()
@@ -2398,6 +2411,12 @@ mod tests {
             .flat_map(|line| &line.spans)
             .find(|span| span.content.contains(needle))
             .unwrap_or_else(|| panic!("no span contains {needle:?}"))
+    }
+
+    #[test]
+    fn restoring_the_terminal_twice_is_safe() {
+        restore_terminal();
+        restore_terminal();
     }
 
     #[test]
