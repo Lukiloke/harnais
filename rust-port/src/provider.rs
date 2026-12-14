@@ -31,12 +31,16 @@ const MAX_RETRY_DELAY: f64 = 8.0;
 const MAX_RETRY_AFTER: f64 = 60.0;
 
 /// System prompt shared by the interactive, headless, and subagent loops.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub const SYSTEM: &str = "You are a coding assistant working in a macOS terminal.\nYou can run shell commands with the `bash` tool (through /bin/sh) to inspect files and make changes; use macOS/BSD command syntax, not GNU-only flags.\nYou can delegate focused subtasks to background subagents with `spawn_subagent`:\ngive each one a clear, self-contained task plus any context it needs, then monitor\nwith `subagent_status` and collect results. Prefer small, precise changes.\nShow command output when relevant.";
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub const SYSTEM: &str = "You are a coding assistant working in a Linux terminal.\nYou can run shell commands with the `bash` tool to inspect files and make changes.\nYou can delegate focused subtasks to background subagents with `spawn_subagent`:\ngive each one a clear, self-contained task plus any context it needs, then monitor\nwith `subagent_status` and collect results. Prefer small, precise changes.\nShow command output when relevant.";
 #[cfg(windows)]
 pub const SYSTEM: &str = "You are a coding assistant working in a Windows terminal.\nYou can run shell commands with the `bash` tool to inspect files and make changes; commands run through cmd.exe, so use Windows shell syntax.\nYou can delegate focused subtasks to background subagents with `spawn_subagent`:\ngive each one a clear, self-contained task plus any context it needs, then monitor\nwith `subagent_status` and collect results. Prefer small, precise changes.\nShow command output when relevant.";
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub const SUBAGENT_SYSTEM: &str = "You are a subagent working in a macOS terminal, spawned by a main coding agent to complete one focused task. You have a `bash` tool (through /bin/sh); use macOS/BSD command syntax.\nWork autonomously until the task is complete — nobody will answer questions, so make reasonable decisions yourself. Finish with a concise summary of what you did and the result.";
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub const SUBAGENT_SYSTEM: &str = "You are a subagent working in a Linux terminal, spawned by a main coding agent to complete one focused task. You have a `bash` tool.\nWork autonomously until the task is complete — nobody will answer questions, so make reasonable decisions yourself. Finish with a concise summary of what you did and the result.";
 #[cfg(windows)]
 pub const SUBAGENT_SYSTEM: &str = "You are a subagent working in a Windows terminal, spawned by a main coding agent to complete one focused task. You have a `bash` tool; commands run through cmd.exe, so use Windows shell syntax.\nWork autonomously until the task is complete — nobody will answer questions, so make reasonable decisions yourself. Finish with a concise summary of what you did and the result.";
@@ -788,6 +792,18 @@ mod tests {
                 arguments: args.map(str::to_owned),
             }),
         }
+    }
+
+    #[test]
+    fn the_prompts_name_the_host_terminal() {
+        #[cfg(windows)]
+        let terminal = "Windows";
+        #[cfg(target_os = "macos")]
+        let terminal = "macOS";
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let terminal = "Linux";
+        assert!(SYSTEM.contains(terminal), "{}", SYSTEM);
+        assert!(SUBAGENT_SYSTEM.contains(terminal), "{}", SUBAGENT_SYSTEM);
     }
 
     #[test]
