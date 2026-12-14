@@ -200,6 +200,8 @@ struct Screen {
     cursor: usize,
     history: Vec<String>,
     history_at: Option<usize>,
+    /// Text typed before browsing history; restored when browsing ends.
+    draft: String,
     scroll: usize,
     max_scroll: usize,
     follow: bool,
@@ -208,6 +210,34 @@ struct Screen {
     reasoning: String,
     last_draw: Instant,
     interrupt: Option<InterruptWatch>,
+}
+
+/// One step through the input history.
+///
+/// Returns the new position and the text to show. `None` text means keep the
+/// current input: a press with nothing to browse must not erase a draft.
+fn history_step(
+    entries: &[String],
+    at: Option<usize>,
+    draft: &str,
+    delta: isize,
+) -> (Option<usize>, Option<String>) {
+    if entries.is_empty() {
+        return (at, None);
+    }
+    match (at, delta.signum()) {
+        (None, -1) => (
+            Some(entries.len() - 1),
+            Some(entries[entries.len() - 1].clone()),
+        ),
+        (None, _) => (None, None),
+        (Some(0), -1) => (None, Some(draft.to_owned())),
+        (Some(index), -1) => (Some(index - 1), Some(entries[index - 1].clone())),
+        (Some(index), _) if index + 1 < entries.len() => {
+            (Some(index + 1), Some(entries[index + 1].clone()))
+        }
+        (Some(_), _) => (None, Some(draft.to_owned())),
+    }
 }
 
 impl Screen {
@@ -242,6 +272,7 @@ impl Screen {
             cursor: 0,
             history: Vec::new(),
             history_at: None,
+            draft: String::new(),
             scroll: 0,
             max_scroll: 0,
             follow: true,
@@ -409,20 +440,15 @@ impl Screen {
     }
 
     fn history(&mut self, delta: isize) {
-        if self.history.is_empty() {
-            return;
+        if self.history_at.is_none() {
+            self.draft = self.input.clone();
         }
-        let next = match (self.history_at, delta) {
-            (None, -1) => Some(self.history.len() - 1),
-            (None, _) => None,
-            (Some(index), -1) => index.checked_sub(1),
-            (Some(index), _) => (index + 1 < self.history.len()).then_some(index + 1),
-        };
-        self.history_at = next;
-        self.input = next
-            .and_then(|index| self.history.get(index).cloned())
-            .unwrap_or_default();
-        self.cursor = self.input.chars().count();
+        let (at, text) = history_step(&self.history, self.history_at, &self.draft, delta);
+        self.history_at = at;
+        if let Some(text) = text {
+            self.input = text;
+            self.cursor = self.input.chars().count();
+        }
     }
 
     /// Tab completion through the same rules as `--classic`: command names,
@@ -2391,6 +2417,38 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_draft_survives_history_navigation() {
+        let entries = vec!["one".to_owned(), "two".to_owned()];
+
+        let (at, text) = history_step(&entries, None, "my draft", -1);
+        assert_eq!(at, Some(1));
+        assert_eq!(text.as_deref(), Some("two"));
+
+        let (at, text) = history_step(&entries, at, "my draft", -1);
+        assert_eq!(at, Some(0));
+        assert_eq!(text.as_deref(), Some("one"));
+
+        // Up past the oldest entry gives the draft back.
+        let (at, text) = history_step(&entries, at, "my draft", -1);
+        assert_eq!(at, None);
+        assert_eq!(text.as_deref(), Some("my draft"));
+
+        // Down with nothing browsed must keep the draft, not erase it.
+        let (at, text) = history_step(&entries, None, "my draft", 1);
+        assert_eq!(at, None);
+        assert_eq!(text, None);
+
+        // Down past the newest entry also gives the draft back.
+        let (at, text) = history_step(&entries, Some(1), "my draft", 1);
+        assert_eq!(at, None);
+        assert_eq!(text.as_deref(), Some("my draft"));
+
+        let (at, text) = history_step(&[], None, "my draft", -1);
+        assert_eq!(at, None);
+        assert_eq!(text, None);
+    }
 
     fn plain(lines: &[Line<'static>]) -> String {
         lines
