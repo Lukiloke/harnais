@@ -70,7 +70,12 @@ impl Config {
     }
 
     /// Loads the first `config.json` found in `directory`, next to the running
-    /// executable, or in `~/.config/harnais`, like the reference.
+    /// executable, or in the user-level config directory.
+    ///
+    /// That directory follows the host convention: `~/Library/Application
+    /// Support/harnais` on macOS, `$XDG_CONFIG_HOME/harnais` on Linux and the
+    /// BSDs, `~/.config/harnais` elsewhere. The old `~/.config/harnais` is
+    /// still searched as a fallback so an existing setup keeps loading.
     ///
     /// The executable's directory matters on Windows, where double-clicking the
     /// binary makes that directory the working directory. A user-level file is
@@ -269,14 +274,56 @@ fn config_candidates(directory: &Path) -> Vec<PathBuf> {
             candidates.push(exe_dir);
         }
     }
-    if let Some(global) =
-        crate::sessions::home_dir().map(|home| home.join(".config").join("harnais"))
-    {
+    let home = crate::sessions::home_dir();
+    let xdg = env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    for global in global_config_dirs(
+        home.as_deref(),
+        xdg.as_deref(),
+        cfg!(target_os = "macos"),
+        cfg!(windows),
+    ) {
         if !candidates.contains(&global) {
             candidates.push(global);
         }
     }
     candidates
+}
+
+/// User-level config directories, most standard first.
+///
+/// macOS uses Application Support; Linux and the BSDs follow XDG. The legacy
+/// `~/.config/harnais` stays as a fallback on macOS and Linux, so a setup made
+/// before the native location existed still loads. Windows keeps the old path:
+/// moving it would orphan existing installs for no user benefit.
+fn global_config_dirs(
+    home: Option<&Path>,
+    xdg: Option<&Path>,
+    macos: bool,
+    windows: bool,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if macos {
+        if let Some(home) = home {
+            dirs.push(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("harnais"),
+            );
+        }
+    } else if !windows {
+        if let Some(xdg) = xdg {
+            dirs.push(xdg.join("harnais"));
+        }
+    }
+    if let Some(home) = home {
+        let legacy = home.join(".config").join("harnais");
+        if !dirs.contains(&legacy) {
+            dirs.push(legacy);
+        }
+    }
+    dirs
 }
 
 fn first_existing(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -415,6 +462,40 @@ mod tests {
         assert_eq!(merged["base_url"], "http://user/v1");
         assert_eq!(merged["permissions"], "override");
         assert_eq!(merged["custom"], 7);
+    }
+
+    #[test]
+    fn the_user_config_dir_follows_the_host_convention() {
+        let home = Path::new("/home/ada");
+        let xdg = Path::new("/xdg/config");
+        let legacy = home.join(".config").join("harnais");
+
+        let mac = global_config_dirs(Some(home), Some(xdg), true, false);
+        assert_eq!(
+            mac[0],
+            home.join("Library")
+                .join("Application Support")
+                .join("harnais")
+        );
+        assert!(
+            mac.contains(&legacy),
+            "macOS must keep the old ~/.config fallback"
+        );
+
+        let linux = global_config_dirs(Some(home), Some(xdg), false, false);
+        assert_eq!(linux[0], xdg.join("harnais"));
+        assert!(linux.contains(&legacy));
+
+        assert_eq!(
+            global_config_dirs(Some(home), None, false, false),
+            vec![legacy.clone()]
+        );
+        assert_eq!(
+            global_config_dirs(Some(home), Some(xdg), false, true),
+            vec![legacy]
+        );
+        assert!(global_config_dirs(None, None, false, false).is_empty());
+        assert!(global_config_dirs(None, None, true, false).is_empty());
     }
 
     #[test]

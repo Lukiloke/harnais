@@ -42,10 +42,14 @@ cargo install --path rust-port
 ## Configure
 
 `config.json` and, when present, `.env` are searched in the directory you start
-the binary in, then next to `harnais.exe`, then in `~/.config/harnais`. That is
-what makes a double-click on the executable work, once one of those places
-holds a config. A user-level file is only a base: a project file overrides the
-fields it declares. Create `config.json` (it is Git-ignored):
+the binary in, then next to `harnais.exe`, then in the user-level config
+directory. That is what makes a double-click on the executable work, once one
+of those places holds a config. A user-level file is only a base: a project file overrides the
+fields it declares. The user-level directory follows the host convention:
+`~/Library/Application Support/harnais` on macOS, `$XDG_CONFIG_HOME/harnais`
+(or `~/.config/harnais`) on Linux, `~/.config/harnais` on Windows. The old
+`~/.config/harnais` is still read as a fallback on macOS and Linux. Create
+`config.json` (it is Git-ignored):
 
 ```json
 {
