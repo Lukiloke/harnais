@@ -22,10 +22,12 @@
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use crate::{
@@ -789,6 +791,218 @@ pub fn install_catalog(
     Ok((path, report))
 }
 
+/// One result from the public skills index. The page receives this metadata
+/// only; the SKILL.md body is fetched again when the user installs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteSkill {
+    pub name: String,
+    pub description: String,
+    pub source: String,
+    pub slug: String,
+    pub installs: u64,
+    pub url: String,
+}
+
+/// The public index behind the marketplace "Browse" box. The override is for
+/// tests and for a mirror; the default needs no account or API key.
+const BROWSE_API_ENV: &str = "HARNATS_SKILLS_API";
+const DEFAULT_BROWSE_API: &str = "https://api.skyll.app";
+pub const BROWSE_LIMIT: usize = 8;
+
+fn browse_base() -> String {
+    env::var(BROWSE_API_ENV)
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        .unwrap_or_else(|| DEFAULT_BROWSE_API.to_owned())
+}
+
+fn browse_client() -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent(format!("harnais/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("cannot create the skills browser client")
+}
+
+/// Searches the public skills index by name, source or description.
+pub fn browse(query: &str, limit: usize) -> Result<Vec<RemoteSkill>> {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        bail!("type at least 2 characters to search");
+    }
+    let limit = limit.clamp(1, 25);
+    let url = format!(
+        "{}/search?q={}&limit={limit}",
+        browse_base(),
+        url_encode(query)
+    );
+    let response = browse_client()?
+        .get(&url)
+        .send()
+        .context("cannot reach the skills index")?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("the skills index answered {}", status.as_u16());
+    }
+    let payload: Value = response
+        .json()
+        .context("the skills index sent invalid JSON")?;
+    remote_skills(&payload)
+}
+
+fn remote_skills(payload: &Value) -> Result<Vec<RemoteSkill>> {
+    let Some(items) = payload["skills"].as_array() else {
+        bail!("the skills index sent no skill list");
+    };
+    let mut results = Vec::new();
+    for item in items {
+        let raw = item["title"]
+            .as_str()
+            .or_else(|| item["id"].as_str())
+            .unwrap_or_default();
+        let name = normalize_name(raw);
+        let source = item["source"].as_str().unwrap_or_default().trim();
+        let slug = item["id"]
+            .as_str()
+            .or_else(|| item["slug"].as_str())
+            .unwrap_or_default()
+            .trim();
+        if name.is_empty() || !valid_source(source) || !valid_segment(slug) {
+            continue;
+        }
+        results.push(RemoteSkill {
+            name,
+            description: one_line(item["description"].as_str().unwrap_or_default()),
+            source: source.to_owned(),
+            slug: slug.to_owned(),
+            installs: item["install_count"].as_u64().unwrap_or(0),
+            url: item["refs"]["skills_sh"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        });
+    }
+    Ok(results)
+}
+
+/// Fetches one skill from the index and installs it after a scan. Only the
+/// SKILL.md is installed; supporting files stay on the source site.
+pub fn install_remote(
+    source: &str,
+    slug: &str,
+    root: &Path,
+    force: bool,
+    replace: bool,
+) -> Result<(PathBuf, ScanReport)> {
+    if !valid_source(source) || !valid_segment(slug) {
+        bail!("invalid skill source");
+    }
+    let url = format!("{}/skills/{source}/{}", browse_base(), url_encode(slug));
+    let response = browse_client()?
+        .get(&url)
+        .send()
+        .context("cannot reach the skills index")?;
+    let status = response.status();
+    if !status.is_success() {
+        bail!("the skills index answered {} for '{slug}'", status.as_u16());
+    }
+    let payload: Value = response
+        .json()
+        .context("the skills index sent invalid JSON")?;
+    let skill = remote_skill(&payload, slug)?;
+    let report = scan(&skill);
+    if report.is_dangerous() && !force {
+        bail!(
+            "'{}' is flagged dangerous; review the scan and install with force",
+            skill.name
+        );
+    }
+    if root.join(&skill.name).exists() && !replace {
+        bail!(
+            "a skill named '{}' already exists; confirm the replacement",
+            skill.name
+        );
+    }
+    let path = install(&skill, root, replace)?;
+    Ok((path, report))
+}
+
+fn remote_skill(payload: &Value, slug: &str) -> Result<Skill> {
+    let raw = payload["title"]
+        .as_str()
+        .or_else(|| payload["id"].as_str())
+        .unwrap_or(slug);
+    let name = normalize_name(raw);
+    if name.is_empty() {
+        bail!("the remote skill has no usable name");
+    }
+    let content = payload["content"].as_str().unwrap_or_default();
+    let body = skill_body(content);
+    if body.is_empty() {
+        bail!("the remote skill has no SKILL.md content");
+    }
+    Ok(Skill {
+        name,
+        description: one_line(payload["description"].as_str().unwrap_or_default()),
+        // The remote `allowed_tools` syntax is not ours, so the skill keeps
+        // every built-in tool and normal permission prompts.
+        tools: None,
+        allow: Vec::new(),
+        permissions: None,
+        prompt: body.to_owned(),
+        path: PathBuf::new(),
+    })
+}
+
+/// Removes a front-matter block when the source includes one; the index returns
+/// the SKILL.md body without it.
+fn skill_body(text: &str) -> &str {
+    let text = text.trim_start();
+    let Some(rest) = text.strip_prefix("---") else {
+        return text.trim();
+    };
+    let Some(end) = rest.find("\n---") else {
+        return text.trim();
+    };
+    rest[end + 4..].trim_start_matches(['\r', '\n']).trim()
+}
+
+fn valid_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+}
+
+fn valid_source(source: &str) -> bool {
+    let parts: Vec<&str> = source.split('/').collect();
+    parts.len() == 2 && parts.iter().all(|part| valid_segment(part))
+}
+
+fn one_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    if line.chars().count() > 240 {
+        line.chars().take(239).chain(std::iter::once('…')).collect()
+    } else {
+        line.to_owned()
+    }
+}
+
+fn url_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,6 +1079,69 @@ mod tests {
             .findings
             .iter()
             .any(|finding| finding.rule == "all-tools"));
+    }
+
+    #[test]
+    fn remote_results_get_safe_names_and_one_line_descriptions() {
+        let payload = serde_json::json!({
+            "skills": [
+                {
+                    "id": "next-best-practices",
+                    "title": "Next.js Best Practices",
+                    "description": "Line one.\nLine two.",
+                    "source": "vercel-labs/skills",
+                    "install_count": 42,
+                    "refs": {"skills_sh": "https://skills.sh/vercel-labs/skills/next-best-practices"}
+                },
+                {"id": "", "title": ""},
+                {"id": "bad", "title": "Bad", "source": "../../etc"}
+            ]
+        });
+        let found = remote_skills(&payload).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "next-js-best-practices");
+        assert_eq!(found[0].description, "Line one.");
+        assert_eq!(found[0].installs, 42);
+    }
+
+    #[test]
+    fn a_remote_skill_installs_with_a_generated_header() {
+        let payload = serde_json::json!({
+            "id": "rust-best-practices",
+            "title": "Rust Best Practices",
+            "description": "Idiomatic Rust.",
+            "content": "---\nname: something-else\n---\n# Rust\nUse Result."
+        });
+        let skill = remote_skill(&payload, "rust-best-practices").unwrap();
+        assert_eq!(skill.name, "rust-best-practices");
+        assert_eq!(skill.description, "Idiomatic Rust.");
+        assert_eq!(skill.prompt, "# Rust\nUse Result.");
+
+        let root = temp_dir("remote-install");
+        let path = install(&skill, &root, false).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("---\nname: rust-best-practices\n"));
+        assert!(text.contains("# Rust\nUse Result."));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_remote_payload_without_content_is_rejected() {
+        let payload = serde_json::json!({"id": "empty", "title": "Empty", "content": ""});
+        let error = remote_skill(&payload, "empty").unwrap_err();
+        assert!(format!("{error:#}").contains("no SKILL.md content"));
+    }
+
+    #[test]
+    fn search_queries_and_slugs_are_url_encoded_and_validated() {
+        assert_eq!(url_encode("rust async"), "rust%20async");
+        assert_eq!(url_encode("a&b"), "a%26b");
+        assert!(valid_source("owner/repo"));
+        assert!(!valid_source("owner"));
+        assert!(!valid_source("owner/repo/extra"));
+        assert!(!valid_source("../repo"));
+        assert!(valid_segment("rust-best-practices"));
+        assert!(!valid_segment(".."));
     }
 
     #[test]

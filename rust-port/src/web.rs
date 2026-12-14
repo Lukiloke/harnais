@@ -566,6 +566,70 @@ fn route(
                 ),
             }
         }
+        ("POST", "/api/skills/browse") => {
+            let query = body["query"].as_str().unwrap_or_default();
+            match skills::browse(query, skills::BROWSE_LIMIT) {
+                Ok(results) => {
+                    let results: Vec<Value> = results
+                        .iter()
+                        .map(|skill| {
+                            json!({
+                                "name": skill.name,
+                                "description": skill.description,
+                                "source": skill.source,
+                                "slug": skill.slug,
+                                "installs": skill.installs,
+                                "url": skill.url,
+                            })
+                        })
+                        .collect();
+                    (200, json_type, json!({ "results": results }).to_string())
+                }
+                Err(error) => (
+                    400,
+                    json_type,
+                    json!({ "error": format!("{error:#}") }).to_string(),
+                ),
+            }
+        }
+        ("POST", "/api/skills/browse/install") => {
+            let source = body["source"].as_str().unwrap_or_default();
+            let slug = body["slug"].as_str().unwrap_or_default();
+            let force = body["force"].as_bool().unwrap_or(false);
+            let replace = body["replace"].as_bool().unwrap_or(false);
+            let root = {
+                let inner = shared.inner.lock().unwrap();
+                skills::project_root(&inner.directory)
+            };
+            match skills::install_remote(source, slug, &root, force, replace) {
+                Ok((path, report)) => {
+                    {
+                        let mut inner = shared.inner.lock().unwrap();
+                        inner.skills = SkillStore::discover(&inner.directory);
+                        inner
+                            .notice
+                            .push(format!("installed skill from the web: {}", path.display()));
+                        inner.version += 1;
+                    }
+                    (
+                        200,
+                        json_type,
+                        json!({
+                            "ok": true,
+                            "path": path.display().to_string(),
+                            "scan": report_json(&report),
+                            "state": state_json(shared),
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(error) => (
+                    400,
+                    json_type,
+                    json!({ "error": format!("{error:#}") }).to_string(),
+                ),
+            }
+        }
         ("POST", "/api/skills/install") => {
             let name = body["name"].as_str().unwrap_or_default();
             let force = body["force"].as_bool().unwrap_or(false);
@@ -1213,6 +1277,133 @@ mod tests {
         assert_eq!(run.join().unwrap(), "(denied by user)");
         assert!(!marker.exists(), "a denied command still ran");
         assert!(shared.ui.lock().unwrap().approval.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A tiny skills index: `/search?` returns one result, `/skills/...` its
+    /// SKILL.md body.
+    fn registry_server(count: usize) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let join = thread::spawn(move || {
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                if reader.read_line(&mut request).is_err() {
+                    return;
+                }
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0
+                        || header == "\r\n"
+                        || header == "\n"
+                    {
+                        break;
+                    }
+                }
+                let body = if request.contains("/search?") {
+                    json!({
+                        "skills": [{
+                            "id": "rust-best-practices",
+                            "title": "Rust Best Practices",
+                            "description": "Idiomatic Rust.",
+                            "source": "apollographql/skills",
+                            "install_count": 42,
+                            "refs": {"skills_sh": "https://skills.sh/apollographql/skills/rust-best-practices"}
+                        }]
+                    })
+                    .to_string()
+                } else {
+                    json!({
+                        "id": "rust-best-practices",
+                        "title": "Rust Best Practices",
+                        "description": "Idiomatic Rust.",
+                        "content": "# Rust\nUse Result."
+                    })
+                    .to_string()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (base, join)
+    }
+
+    #[test]
+    fn browse_searches_the_internet_and_installs_a_result() {
+        static API: Mutex<()> = Mutex::new(());
+        let _guard = API.lock().unwrap_or_else(|error| error.into_inner());
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("HARNATS_SKILLS_API", value),
+                    None => std::env::remove_var("HARNATS_SKILLS_API"),
+                }
+            }
+        }
+        let (base, server) = registry_server(3);
+        let _restore = Restore(std::env::var_os("HARNATS_SKILLS_API"));
+        std::env::set_var("HARNATS_SKILLS_API", &base);
+        let (shared, dir) = shared_for_approval("web-browse");
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/skills/browse",
+            &json!({"query": "rust review"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let payload: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["results"][0]["name"], "rust-best-practices");
+        assert_eq!(payload["results"][0]["source"], "apollographql/skills");
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/skills/browse/install",
+            &json!({"source": "apollographql/skills", "slug": "rust-best-practices"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let path = dir
+            .join(".harnais")
+            .join("skills")
+            .join("rust-best-practices")
+            .join("SKILL.md");
+        assert!(path.exists(), "the remote skill was not written");
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Use Result"));
+
+        // A second install must not replace the file silently.
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/skills/browse/install",
+            &json!({"source": "apollographql/skills", "slug": "rust-best-practices"}),
+        );
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("already exists"), "{body}");
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_skills_drawer_offers_an_internet_search() {
+        let (shared, dir) = shared_for_approval("web-browse-page");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains("/api/skills/browse") && body.contains("browse-query"),
+            "the drawer has no internet search"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

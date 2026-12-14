@@ -93,7 +93,7 @@ with status 2, provider failures with status 1.
 
 ## Interface
 
-The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
+The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser, including a double-click on the exe. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
 
 ### Terminal shell (`--tui`)
 
@@ -182,6 +182,13 @@ for review before use.
 `/skills install <name>` installs a catalog skill, asking first when the scan is
 dangerous. The scan is a warning, not an antivirus. The web drawer shows the same
 report for every installed and catalog skill.
+
+The web drawer also has **Browse the internet**. It searches the public
+skills.sh index through `api.skyll.app` (no account or key), shows the source
+and install count, and installs a result with one click. The server downloads
+the SKILL.md, scans it, and writes only that file under `.harnais/skills`;
+supporting files stay on the source site. A dangerous verdict or an existing
+skill needs an explicit confirmation. Set `HARNATS_SKILLS_API` to use a mirror.
 
 ## Sessions
 

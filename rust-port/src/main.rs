@@ -88,8 +88,9 @@ fn run() -> Result<i32> {
     if args.iter().any(|arg| arg == "--web") && tui {
         return usage_error(USAGE);
     }
-    // The web page is the default for every launch, with or without a console
-    // or a terminal. The scrollback REPL is opt-in with `--classic`.
+    // The web page is the default for every launch, including a double-click
+    // on the exe and a pipe. The terminal shells are opt-in with `--tui` or
+    // `--classic`.
     if !tui {
         args.retain(|arg| arg != "--web");
         let open = !args.iter().any(|arg| arg == "--no-open");
@@ -140,7 +141,7 @@ const HEADLESS_USAGE: &str =
     "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
 const WEB_USAGE: &str =
     "usage: harnais [--web] [--web-port N] [--no-open] [--resume [name]] [--model name]";
-const USAGE: &str = "usage: harnais                     web interface on 127.0.0.1 (opens the browser)\n       harnais --tui [--classic] [--resume [name]] [--model name] [--no-instructions]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+const USAGE: &str = "usage: harnais                     web interface on 127.0.0.1 (opens the browser)\n       harnais --classic [--resume [name]] [--model name] [--no-instructions]\n       harnais --tui [--resume [name]] [--model name] [--no-instructions]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
 
 fn version_requested(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--headless")

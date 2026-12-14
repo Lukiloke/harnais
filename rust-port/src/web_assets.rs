@@ -136,6 +136,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .drawer-head .icon{width:34px;height:34px;font-size:16px}
 .drawer p.sub{margin:0 0 16px;color:var(--muted);font-size:12.5px}
+.browse{display:flex;gap:8px;margin:12px 0 6px}
+.browse input{flex:1;min-width:0;padding:9px 11px;border-radius:11px;border:1px solid var(--stroke);background:var(--glass2);color:var(--text);font:inherit;outline:none}
+.browse input:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}
 .skill{border:1px solid var(--stroke);border-radius:16px;padding:12px 14px;margin-bottom:10px;background:var(--glass)}
 .skill .top{display:flex;justify-content:space-between;gap:10px;align-items:center}
 .skill .name{font-weight:650}
@@ -274,6 +277,7 @@ let lastVersion = -1;
 let editing = null;
 let lastQueueSignature = "";
 let lastEditing = null;
+let remoteSkills = [];
 
 async function api(path, body) {
   const response = await fetch(path + "?token=" + encodeURIComponent(token), {
@@ -608,10 +612,46 @@ async function openSkills() {
       "<h2 style='font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)'>Installed</h2>" +
       installed +
       "<h2 style='font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-top:18px'>Marketplace</h2>" +
-      catalog;
+      catalog +
+      "<h2 style='font-size:13px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-top:18px'>Browse the internet</h2>" +
+      "<div class='browse'><input id='browse-query' placeholder='Search the public skills index' autocomplete='off'><button class=\"btn\" id=\"browse-btn\">Browse</button></div>" +
+      "<div id='browse-results'><div class='empty'>Search skills.sh by name or task. Install downloads its SKILL.md, scans it, then writes it under .harnais/skills.</div></div>";
+    $("browse-btn").addEventListener("click", browseSkills);
+    $("browse-query").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        browseSkills();
+      }
+    });
   } catch (error) {
     $("drawer-body").innerHTML = '<div class="empty">' + escapeHtml(error.message) + "</div>";
   }
+}
+
+async function browseSkills() {
+  const query = $("browse-query").value.trim();
+  if (query.length < 2) {
+    $("browse-results").innerHTML = '<div class="empty">Type at least 2 characters.</div>';
+    return;
+  }
+  $("browse-results").innerHTML = '<div class="empty">Searching the internet…</div>';
+  try {
+    const data = await api("/api/skills/browse", { query });
+    remoteSkills = data.results || [];
+    $("browse-results").innerHTML = remoteSkills.length
+      ? remoteSkills.map(remoteSkillCard).join("")
+      : '<div class="empty">No skill found.</div>';
+  } catch (error) {
+    $("browse-results").innerHTML = '<div class="empty">' + escapeHtml(error.message) + "</div>";
+  }
+}
+
+function remoteSkillCard(skill, index) {
+  const installs = Number(skill.installs || 0).toLocaleString();
+  return '<div class="skill"><div class="top"><span class="name">' + escapeHtml(skill.name) +
+    '</span><span class="badge info">web</span></div><div class="desc">' + escapeHtml(skill.description) +
+    '</div><div class="meta">' + escapeHtml(skill.source) + " · " + installs + " installs</div>" +
+    '<div class="acts"><button class="btn primary" data-remote="' + index + '">Install</button></div></div>';
 }
 
 function skillCard(skill, installed) {
@@ -654,6 +694,26 @@ $("drawer").addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
   try {
+    if (button.dataset.remote) {
+      const skill = remoteSkills[Number(button.dataset.remote)];
+      if (!skill) return;
+      try {
+        await api("/api/skills/browse/install", { source: skill.source, slug: skill.slug });
+      } catch (error) {
+        const message = String(error.message);
+        if (message.includes("already exists")) {
+          if (!confirm("Replace existing skill '" + skill.name + "'?")) return;
+          await api("/api/skills/browse/install", { source: skill.source, slug: skill.slug, replace: true });
+        } else if (message.includes("dangerous")) {
+          if (!confirm("This skill is flagged dangerous. Install anyway?")) return;
+          await api("/api/skills/browse/install", { source: skill.source, slug: skill.slug, force: true });
+        } else {
+          throw error;
+        }
+      }
+      await openSkills();
+      refresh(true);
+    }
     if (button.dataset.install) {
       const name = button.dataset.install;
       const scan = await api("/api/skills/scan", { name });
