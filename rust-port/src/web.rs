@@ -709,7 +709,10 @@ fn route(
                                 .first()
                                 .map(|(_, file)| inner.store.dir().join(file))
                         } else {
-                            inner.store.find(&name)
+                            // The page lists file names; `/sessions` accepts the
+                            // bare name. Accept both.
+                            let lookup = name.strip_suffix(".json").unwrap_or(&name);
+                            inner.store.find(lookup)
                         }
                     };
                     let Some(path) = path else {
@@ -1497,7 +1500,7 @@ mod tests {
             &shared,
             "POST",
             "/api/session",
-            &json!({"op": "resume", "name": "saved"}),
+            &json!({"op": "resume", "name": "saved.json"}),
         );
         assert_eq!(status, 200, "{body}");
         let state: Value = serde_json::from_str(&body).unwrap();

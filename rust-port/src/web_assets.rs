@@ -423,7 +423,7 @@ function render(state) {
       ? state.meta.sessions
           .map((file) => {
             const label = file.replace(/\.json$/, "");
-            return '<div class="item session" data-session="' + escapeHtml(file) + '" title="Resume this session">· ' + escapeHtml(label) + "</div>";
+            return '<div class="item session" data-session="' + escapeHtml(label) + '" title="Resume this session">· ' + escapeHtml(label) + "</div>";
           })
           .join("")
       : '<div class="empty">No saved sessions.</div>');
