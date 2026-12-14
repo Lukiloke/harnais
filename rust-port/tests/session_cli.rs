@@ -225,7 +225,7 @@ fn resume_rename_remove_and_prune_work_through_the_binary() {
 
 #[cfg(windows)]
 #[test]
-fn a_detached_launch_serves_the_web_page_and_calls_the_opener() {
+fn a_detached_web_launch_serves_the_page_and_calls_the_opener() {
     use std::io::Read;
     use std::net::TcpStream;
     use std::os::windows::process::CommandExt;
@@ -239,6 +239,7 @@ fn a_detached_launch_serves_the_web_page_and_calls_the_opener() {
     fs::write(&script, "@echo off\r\necho %~1>\"%HARNATS_OPEN_LOG%\"\r\n").unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .args(["--web"])
         .current_dir(&work)
         .env("USERPROFILE", &home)
         .env("HOME", &home)

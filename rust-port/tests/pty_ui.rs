@@ -184,6 +184,20 @@ fn wait_for(capture: &Arc<Mutex<String>>, needle: &str, timeout: Duration) -> bo
     false
 }
 
+/// The capture keeps earlier screens, so a plain "APPROVAL REQUIRED" search
+/// can match the previous modal. Wait until the modal has appeared `count`
+/// times before answering it.
+fn wait_for_approvals(capture: &Arc<Mutex<String>>, count: usize, limit: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < limit {
+        if capture.lock().unwrap().matches("APPROVAL REQUIRED").count() >= count {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
 #[cfg(windows)]
 fn write_opener_script(dir: &Path) -> PathBuf {
     let path = dir.join("opener.cmd");
@@ -218,7 +232,7 @@ fn served_url(capture: &str) -> Option<String> {
 }
 
 #[test]
-fn no_args_invokes_the_browser_opener_with_the_exact_url() {
+fn the_web_option_invokes_the_browser_opener_with_the_exact_url() {
     let _web = WEB_SERVER.lock().unwrap_or_else(|error| error.into_inner());
     let work = scratch("open-work");
     let home = scratch("open-home");
@@ -244,6 +258,7 @@ fn no_args_invokes_the_browser_opener_with_the_exact_url() {
         })
         .expect("open pty");
     let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_harnais"));
+    command.args(["--web"]);
     command.cwd(&work);
     command.env("USERPROFILE", &home);
     command.env("HOME", &home);
@@ -311,7 +326,7 @@ fn no_args_invokes_the_browser_opener_with_the_exact_url() {
 }
 
 #[test]
-fn no_args_starts_the_web_page_in_a_terminal() {
+fn the_web_option_starts_the_page_in_a_terminal() {
     let _web = WEB_SERVER.lock().unwrap_or_else(|error| error.into_inner());
     let work = scratch("web-work");
     let home = scratch("web-home");
@@ -335,6 +350,7 @@ fn no_args_starts_the_web_page_in_a_terminal() {
         })
         .expect("open pty");
     let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_harnais"));
+    command.args(["--web"]);
     command.cwd(&work);
     command.env("USERPROFILE", &home);
     command.env("HOME", &home);
@@ -627,11 +643,11 @@ fn terminal_approval_accepts_refuses_and_remembers() {
 
     let allowed = "allowed-marker";
     send(&tui.writer, format!("GATED {allowed}\r").as_bytes());
-    assert!(wait_for(
-        &tui.capture,
-        "APPROVAL REQUIRED",
-        Duration::from_secs(10)
-    ));
+    assert!(
+        wait_for_approvals(&tui.capture, 2, Duration::from_secs(10)),
+        "the second approval did not appear: {:?}",
+        tui.capture.lock().unwrap()
+    );
     thread::sleep(Duration::from_millis(300));
     send(&tui.writer, b"y");
     assert!(
@@ -647,11 +663,11 @@ fn terminal_approval_accepts_refuses_and_remembers() {
     let always = "always-marker";
     let command = format!("GATED {always}\r");
     send(&tui.writer, command.as_bytes());
-    assert!(wait_for(
-        &tui.capture,
-        "APPROVAL REQUIRED",
-        Duration::from_secs(10)
-    ));
+    assert!(
+        wait_for_approvals(&tui.capture, 3, Duration::from_secs(10)),
+        "the third approval did not appear: {:?}",
+        tui.capture.lock().unwrap()
+    );
     thread::sleep(Duration::from_millis(300));
     send(&tui.writer, b"a");
     assert!(
