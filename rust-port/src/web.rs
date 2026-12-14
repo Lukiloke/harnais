@@ -685,6 +685,80 @@ fn route(
             drop(inner);
             (200, json_type, state_json(shared).to_string())
         }
+        ("POST", "/api/session") => {
+            let op = body["op"].as_str().unwrap_or_default();
+            let name = body["name"].as_str().unwrap_or_default().trim().to_owned();
+            match op {
+                "new" => {
+                    let mut inner = shared.inner.lock().unwrap();
+                    inner.messages = vec![Message::system(SYSTEM)];
+                    inner.autosave = None;
+                    inner.active_skill = None;
+                    inner.notice.push("new session".to_owned());
+                    inner.version += 1;
+                    drop(inner);
+                    return (200, json_type, state_json(shared).to_string());
+                }
+                "resume" => {
+                    let path = {
+                        let inner = shared.inner.lock().unwrap();
+                        if name.is_empty() {
+                            inner
+                                .store
+                                .list()
+                                .first()
+                                .map(|(_, file)| inner.store.dir().join(file))
+                        } else {
+                            inner.store.find(&name)
+                        }
+                    };
+                    let Some(path) = path else {
+                        return (
+                            404,
+                            json_type,
+                            json!({"error": "no such session"}).to_string(),
+                        );
+                    };
+                    let mut inner = shared.inner.lock().unwrap();
+                    let mut settings = SessionSettings::default();
+                    match inner.store.load(&path, Some(&mut settings)) {
+                        Ok(messages) => {
+                            inner.messages = messages;
+                            inner.autosave = path
+                                .file_name()
+                                .map(|file| file.to_string_lossy().into_owned());
+                            let provider = inner.provider.clone();
+                            let _ = ops::apply_session_settings(
+                                &mut inner.config,
+                                &provider,
+                                &settings,
+                                true,
+                            );
+                            inner.subagents.update_config(inner.config.clone());
+                            inner.notice.push(format!(
+                                "resumed: {}",
+                                path.file_name()
+                                    .map(|file| file.to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            ));
+                            inner.version += 1;
+                            drop(inner);
+                            (200, json_type, state_json(shared).to_string())
+                        }
+                        Err(error) => (
+                            400,
+                            json_type,
+                            json!({"error": format!("{error:#}")}).to_string(),
+                        ),
+                    }
+                }
+                _ => (
+                    400,
+                    json_type,
+                    json!({"error": "unknown session operation"}).to_string(),
+                ),
+            }
+        }
         ("POST", "/api/compact") => {
             let (mut messages, provider, busy) = {
                 let Ok(inner) = shared.inner.lock() else {
@@ -1132,6 +1206,14 @@ fn state_json(shared: &Arc<Shared>) -> Value {
                     "completion": usage.completion_tokens,
                     "total": usage.total_tokens,
                 },
+                "session": inner.autosave.clone(),
+                "sessions": inner
+                    .store
+                    .list()
+                    .into_iter()
+                    .take(12)
+                    .map(|(_, name)| name)
+                    .collect::<Vec<_>>(),
             }),
         )
     };
@@ -1382,6 +1464,58 @@ mod tests {
         );
         assert!(inner.notice.iter().any(|line| line.contains("compacted")));
         drop(inner);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_session_route_lists_resumes_and_starts_fresh() {
+        let (shared, dir) = shared_with_config("web-session");
+        {
+            let inner = shared.inner.lock().unwrap();
+            inner
+                .store
+                .save(
+                    &[Message::user("saved marker")],
+                    "saved.json",
+                    &SessionSettings::default(),
+                )
+                .unwrap();
+        }
+        let (status, _, body) = route(&shared, "GET", "/api/state", &json!({}));
+        assert_eq!(status, 200);
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            state["meta"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "saved.json"),
+            "the page cannot offer a session it does not list: {body}"
+        );
+
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/session",
+            &json!({"op": "resume", "name": "saved"}),
+        );
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            state["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["text"] == "saved marker"),
+            "the resumed transcript is missing: {body}"
+        );
+        assert_eq!(state["meta"]["session"], "saved.json");
+
+        let (status, _, body) = route(&shared, "POST", "/api/session", &json!({"op": "new"}));
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(state["messages"].as_array().unwrap().is_empty());
+        assert_eq!(state["meta"]["session"], Value::Null);
         let _ = std::fs::remove_dir_all(dir);
     }
 

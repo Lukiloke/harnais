@@ -246,6 +246,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
     <aside class="side">
       <section class="panel glass"><h2>Activity</h2><div id="activity"></div></section>
       <section class="panel glass"><h2>Context</h2><div id="context"></div></section>
+      <section class="panel glass"><h2>Sessions</h2><div id="sessions"></div></section>
       <section class="panel glass"><h2>Skills</h2><div id="skills"></div></section>
       <section class="panel glass"><h2>Notices</h2><div id="notice"></div></section>
     </aside>
@@ -414,6 +415,19 @@ function render(state) {
     row("tokens", state.meta.tokens.total + " total") +
     '<button class="btn ghost" id="compact-btn" title="Summarize the history and keep the last turn">Compact context</button>';
 
+  const current = state.meta.session ? state.meta.session.replace(/\.json$/, "") : "current";
+  $("sessions").innerHTML =
+    '<button class="btn ghost" id="new-session" title="Start a new conversation">New session</button>' +
+    row("current", current) +
+    (state.meta.sessions.length
+      ? state.meta.sessions
+          .map((file) => {
+            const label = file.replace(/\.json$/, "");
+            return '<div class="item session" data-session="' + escapeHtml(file) + '" title="Resume this session">· ' + escapeHtml(label) + "</div>";
+          })
+          .join("")
+      : '<div class="empty">No saved sessions.</div>');
+
   $("skills").innerHTML = state.meta.skills.length
     ? state.meta.skills.map((name) => '<div class="item">· ' + escapeHtml(name) + "</div>").join("")
     : '<div class="empty">No skills discovered.</div>';
@@ -554,6 +568,24 @@ async function compactContext() {
 }
 $("context").addEventListener("click", (event) => {
   if (event.target.id === "compact-btn") compactContext();
+});
+
+async function sessionAction(body) {
+  try {
+    await api("/api/session", body);
+    await refresh(true);
+  } catch (error) {
+    $("hint").textContent = "Cannot change session: " + error.message;
+  }
+  focusComposer();
+}
+$("sessions").addEventListener("click", (event) => {
+  if (event.target.id === "new-session") {
+    sessionAction({ op: "new" });
+    return;
+  }
+  const row = event.target.closest("[data-session]");
+  if (row) sessionAction({ op: "resume", name: row.dataset.session });
 });
 
 // The composer is the only field the user types into; after a modal or a
