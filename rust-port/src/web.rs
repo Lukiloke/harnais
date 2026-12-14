@@ -1562,6 +1562,23 @@ mod tests {
     }
 
     #[test]
+    fn the_page_survives_every_theme_and_width() {
+        let page = crate::web_assets::PAGE;
+        // Code in a message must not sit on a dark block in the light theme.
+        assert!(page.contains("--code:rgba(45,40,34,.08)"));
+        assert!(page.contains("background:var(--code)"));
+        // Narrow windows keep the cards reachable instead of hiding the side.
+        assert!(!page.contains(".side{display:none}"));
+        assert!(page.contains("scroll-snap-type:x mandatory"));
+        // A menu near an edge moves, flips or scrolls inside the window.
+        assert!(page.contains("function placeMenu"));
+        assert!(page.contains(".theme-menu.up"));
+        assert!(page.contains("max-height:30dvh"));
+        // A panel keeps its content height so the side scrolls, not clips.
+        assert!(page.contains(".side .panel{flex:0 0 auto}"));
+    }
+
+    #[test]
     fn the_compact_route_replaces_the_history_with_a_summary() {
         use crate::test_support::{MockServer, Reply};
         let dir = crate::test_support::temp_dir("web-compact");
