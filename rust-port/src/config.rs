@@ -47,6 +47,9 @@ pub struct Config {
     /// directory the config was discovered for, not the process-wide cwd, so
     /// a resumed session and tests cannot pick up an unrelated `AGENTS.md`.
     pub working_dir: PathBuf,
+    /// The file this process actually loaded. Runtime settings go back there,
+    /// not to a new file in the current directory.
+    config_path: Option<PathBuf>,
 }
 
 impl Config {
@@ -56,11 +59,13 @@ impl Config {
     /// leak into them; the binary itself always uses [`Config::discover`].
     #[cfg(test)]
     pub fn load_from(directory: &Path) -> Result<Self> {
-        let values = read_values(&directory.join("config.json"))?;
+        let path = directory.join("config.json");
+        let values = read_values(&path)?;
         Self::build(
             values,
             load_env(&directory.join(".env")),
             directory.to_path_buf(),
+            Some(path),
         )
     }
 
@@ -72,11 +77,12 @@ impl Config {
     /// only a base: a project file overrides the fields it declares.
     pub fn discover(directory: &Path) -> Result<Self> {
         let candidates = config_candidates(directory);
-        let (_, values) = discover_values(&candidates)?;
+        let (path, values) = discover_values(&candidates)?;
         Self::build(
             values,
             load_discovered_env(&candidates),
             directory.to_path_buf(),
+            Some(path),
         )
     }
 
@@ -84,6 +90,7 @@ impl Config {
         values: Map<String, Value>,
         file_env: std::collections::HashMap<String, String>,
         working_dir: PathBuf,
+        config_path: Option<PathBuf>,
     ) -> Result<Self> {
         let required = |key: &str| -> Result<String> {
             values
@@ -139,6 +146,7 @@ impl Config {
                 .map_or_else(|| "orbit".to_owned(), |theme| theme.slug.to_owned()),
             working_dir,
             values,
+            config_path,
         })
     }
 
@@ -180,9 +188,14 @@ impl Config {
         self.save_field("theme", Value::String(theme.to_owned()), directory)
     }
 
-    /// Writes one field back to `config.json` atomically, keeping the other fields.
+    /// Writes one field back to the loaded `config.json` atomically, keeping the
+    /// other fields. `directory` is only a fallback for a config built without
+    /// a path, so a runtime choice never creates a shadow file in a project.
     fn save_field(&mut self, key: &str, value: Value, directory: &Path) -> Result<()> {
-        let path = directory.join("config.json");
+        let path = self
+            .config_path
+            .clone()
+            .unwrap_or_else(|| directory.join("config.json"));
         let current = fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -606,6 +619,29 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
         assert_eq!(saved["theme"], "flux");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_runtime_setting_returns_to_the_loaded_config_file() {
+        let dir = temp_dir();
+        let elsewhere = temp_dir();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://localhost/v1","model":"test","api_key":"secret"}"#,
+        )
+        .unwrap();
+        let mut config = Config::load_from(&dir).unwrap();
+        config.save_theme("flux", &elsewhere).unwrap();
+        assert!(
+            !elsewhere.join("config.json").exists(),
+            "a runtime setting created a shadow config file in another directory"
+        );
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(saved["theme"], "flux");
+        assert_eq!(saved["api_key"], "secret");
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(elsewhere);
     }
 
     #[test]
