@@ -1571,6 +1571,68 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_in_flight_refuses_compact_resume_and_new() {
+        use crate::test_support::{MockServer, Reply};
+        let dir = crate::test_support::temp_dir("web-in-flight");
+        // Keep the provider busy so the turn is still writing when the routes
+        // are called.
+        let mock = MockServer::start_dynamic(1, |_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            Reply {
+                status: 200,
+                content_type: "text/event-stream",
+                body:
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n"
+                        .to_owned(),
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            json!({"base_url": mock.base_url, "model": "test", "api_key": "x"}).to_string(),
+        )
+        .unwrap();
+        let config = Config::discover(&dir).unwrap();
+        let shared = Arc::new(Shared::new(config, dir.clone(), None).unwrap());
+        {
+            let mut inner = shared.inner.lock().unwrap();
+            inner.messages.push(Message::user("start"));
+            inner
+                .store
+                .save(
+                    &[Message::user("saved")],
+                    "saved.json",
+                    &SessionSettings::default(),
+                )
+                .unwrap();
+        }
+        let before = shared.inner.lock().unwrap().messages.clone();
+
+        enqueue(&shared, "hello".to_owned());
+        assert!(shared.inner.lock().unwrap().busy, "the turn did not start");
+
+        let (status, _, body) = route(&shared, "POST", "/api/compact", &json!({}));
+        assert_eq!(status, 409, "a live turn must refuse compact: {body}");
+        let (status, _, body) = route(
+            &shared,
+            "POST",
+            "/api/session",
+            &json!({"op": "resume", "name": "saved"}),
+        );
+        assert_eq!(status, 409, "a live turn must refuse resume: {body}");
+        let (status, _, body) = route(&shared, "POST", "/api/session", &json!({"op": "new"}));
+        assert_eq!(status, 409, "a live turn must refuse a new session: {body}");
+
+        {
+            let inner = shared.inner.lock().unwrap();
+            assert_eq!(inner.messages, before, "a refused route changed history");
+            assert!(!inner.maintenance, "a refused route kept the turn gate");
+        }
+        // Let the turn end before the mock and the directory go away.
+        std::thread::sleep(std::time::Duration::from_millis(2200));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_failed_compact_releases_the_turn_gate() {
         use crate::test_support::{MockServer, Reply};
         let dir = crate::test_support::temp_dir("web-compact-fail");
