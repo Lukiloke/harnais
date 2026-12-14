@@ -123,15 +123,16 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .panel .row span:last-child{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
 .panel .item{font-size:12.5px;color:var(--muted);padding:3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .panel .empty{color:var(--muted);font-size:12.5px}
-.overlay{position:fixed;inset:0;background:rgba(3,6,14,.55);backdrop-filter:blur(6px);display:grid;place-items:center;z-index:20}
+.overlay{position:fixed;inset:0;background:rgba(3,6,14,.55);backdrop-filter:blur(6px);display:grid;place-items:center;z-index:80}
 .overlay[hidden],.drawer[hidden]{display:none}
 .modal{width:min(560px,92vw);padding:20px;border-radius:22px;background:var(--glass2);border:1px solid var(--stroke);box-shadow:0 30px 80px rgba(0,0,0,.45)}
 .modal h3{margin:0 0 10px;font-size:15px}
 .modal pre{margin:0 0 16px;padding:12px;border-radius:12px;background:rgba(0,0,0,.22);white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Consolas,monospace}
 .modal .actions{display:flex;gap:10px;justify-content:flex-end}
 .modal .actions .btn.ghost{color:var(--text)}
-#confirm{z-index:40}
-.drawer{position:fixed;top:0;right:0;height:100%;width:min(520px,96vw);z-index:30;padding:18px;overflow-y:auto;background:var(--glass2);border-left:1px solid var(--stroke);backdrop-filter:blur(24px);box-shadow:-30px 0 80px rgba(0,0,0,.35)}
+#confirm{z-index:90}
+/* Above the top bar, or its header and close button disappear under it. */
+.drawer{position:fixed;top:0;right:0;height:100%;width:min(520px,96vw);z-index:70;padding:18px;overflow-y:auto;background:var(--glass2);border-left:1px solid var(--stroke);backdrop-filter:blur(24px);box-shadow:-30px 0 80px rgba(0,0,0,.35)}
 .drawer h2{margin:0 0 4px;font-size:18px}
 .drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .drawer-head .icon{width:34px;height:34px;font-size:16px}
