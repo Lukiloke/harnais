@@ -1,6 +1,6 @@
 # BETA - hArnaïs
 
-A minimal AI coding agent in Rust: one binary, no runtime, no framework. The web page is the default interface; the terminal shell is one flag away.
+A minimal AI coding agent in Rust: one binary, no runtime, no framework. A native window is the default interface; the browser and the terminal shell are one flag away.
 You talk to an OpenAI-compatible model; it runs a tool loop against your shell,
 spawns background subagents, and asks before doing anything your permission mode
 does not allow.
@@ -9,7 +9,7 @@ does not allow.
 
 ## Features
 
-- Web interface by default (`harnais`): glass panels, rounded corners, streaming, approvals, message queue and skills marketplace in the browser; it opens the browser and prints the token URL
+- Native window by default (`harnais`): glass panels, rounded corners, streaming, approvals, message queue and the skills marketplace; `--web` uses the browser instead and prints the token URL
 - Native desktop window (`harnais --window`): the same page and agent in a dark system web view on Windows (WebView2), macOS (WKWebView) and Linux (WebKitGTK), no browser tab and no URL to copy; closing the window stops the server
 - Terminal shell (`--tui`): full-screen three-pane interface (rail, transcript, activity) with three themes and Markdown answers; `--classic` keeps the scrollback REPL
 - Shell tool (`bash`), native file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) and three permission modes
@@ -78,10 +78,10 @@ printf 'HARNESS_API_KEY=sk-...\n' > .env
 ## Run
 
 ```sh
-harnais                                                     # web interface (default, opens the browser)
+harnais                                                     # native window (browser if unsupported)
 harnais --tui                                               # full-screen terminal shell
 harnais --classic                                           # old scrollback REPL
-harnais --web                                               # web interface (alias of the default)
+harnais --web                                               # same page in the browser
 harnais --window                                            # same page in a native desktop window
 harnais --web --web-port 9000                               # pick the port
 harnais --no-open                                           # web interface without opening a browser
@@ -99,7 +99,7 @@ with status 2, provider failures with status 1.
 
 ## Interface
 
-The web interface is the default: `harnais` serves it on `127.0.0.1` and opens the browser, including a double-click on the exe. `harnais --window` shows the same page in a native system web view with a dark title bar and an app icon; close the window to stop the server. It uses WebView2 on Windows, WKWebView on macOS, and WebKitGTK on Linux. Linux needs the WebKitGTK 4.1 and GTK 3 development packages at build time (`libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev pkg-config` on Debian/Ubuntu, `webkit2gtk4.1-devel gtk3-devel dbus-devel` on Fedora). macOS needs the Xcode command line tools for the system frameworks. `--tui` starts the terminal shell instead. A pipe starts the web page too; use `--classic` for the scrollback REPL.
+A plain `harnais` opens the interface in a native window, including a double-click on the exe. The window shows the page in a system web view with a dark title bar and an app icon; close the window to stop the server. It uses WebView2 on Windows, WKWebView on macOS, and WebKitGTK on Linux. Linux needs the WebKitGTK 4.1 and GTK 3 development packages at build time (`libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev pkg-config` on Debian/Ubuntu, `webkit2gtk4.1-devel gtk3-devel dbus-devel` on Fedora). macOS needs the Xcode command line tools for the system frameworks. `--web` serves the same page in the browser instead (and is the fallback when the platform has no web view); `--no-open` prints the URL without opening anything. `--tui` starts the terminal shell instead. A pipe starts the window too; use `--classic` for the scrollback REPL.
 
 ### Terminal shell (`--tui`)
 

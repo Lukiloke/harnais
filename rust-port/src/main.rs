@@ -90,15 +90,14 @@ fn run() -> Result<i32> {
     if args.iter().any(|arg| arg == "--web") && tui {
         return usage_error(USAGE);
     }
-    // The web page is the default for every launch, including a double-click
-    // on the exe and a pipe. The terminal shells are opt-in with `--tui` or
-    // `--classic`.
+    // The native window is the default for every launch, including a
+    // double-click on the exe and a pipe. `--web` uses the browser; the
+    // terminal shells are opt-in with `--tui` or `--classic`.
     if !tui {
-        args.retain(|arg| arg != "--web");
         let window = args.iter().any(|arg| arg == "--window");
-        args.retain(|arg| arg != "--window");
-        let open = !args.iter().any(|arg| arg == "--no-open");
-        args.retain(|arg| arg != "--no-open");
+        let browser = args.iter().any(|arg| arg == "--web");
+        let no_open = args.iter().any(|arg| arg == "--no-open");
+        args.retain(|arg| arg != "--web" && arg != "--window" && arg != "--no-open");
         let port = if args.iter().any(|arg| arg == "--web-port") {
             match take_option(&mut args, "--web-port") {
                 Some(value) => match value.parse::<u16>() {
@@ -114,10 +113,11 @@ fn run() -> Result<i32> {
         if let Some(arg) = args.first() {
             return usage_error(&format!("unexpected argument '{arg}'\n{WEB_USAGE}"));
         }
-        if window {
-            return web::run_window(config, directory, resume, port);
-        }
-        return web::run(config, directory, resume, port, open);
+        return match web_shell(window, browser, no_open, NATIVE_WINDOW) {
+            Some(WebShell::Window) => web::run_window(config, directory, resume, port),
+            Some(WebShell::Browser) => web::run(config, directory, resume, port, !no_open),
+            None => usage_error(WEB_USAGE),
+        };
     }
     args.retain(|arg| arg != "--tui");
     // These options only mean something for the web interface.
@@ -145,8 +145,41 @@ fn run() -> Result<i32> {
 const HEADLESS_USAGE: &str =
     "usage: harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes]";
 const WEB_USAGE: &str =
-    "usage: harnais [--web] [--window] [--web-port N] [--no-open] [--resume [name]] [--model name]";
-const USAGE: &str = "usage: harnais                     web interface on 127.0.0.1 (opens the browser)\n       harnais --window [--web-port N] [--resume [name]] [--model name]\n       harnais --classic [--resume [name]] [--model name] [--no-instructions]\n       harnais --tui [--resume [name]] [--model name] [--no-instructions]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+    "usage: harnais [--web|--window] [--web-port N] [--no-open] [--resume [name]] [--model name]";
+const USAGE: &str = "usage: harnais                     native window (the browser if the platform has no web view)\n       harnais --window [--web-port N] [--resume [name]] [--model name]\n       harnais --web [--web-port N] [--no-open] [--resume [name]] [--model name]\n       harnais --classic [--resume [name]] [--model name] [--no-instructions]\n       harnais --tui [--resume [name]] [--model name] [--no-instructions]\n       harnais --headless \"task\" [--context file] [--permissions allow|excluded|override] [--yes] [--model name] [--no-instructions]\n       harnais --version";
+
+/// Platforms that can show the page in a system web view.
+const NATIVE_WINDOW: bool = cfg!(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux"
+));
+
+/// Which shell a browser-mode launch uses. The native window is the default
+/// when the platform has a web view; `--web` or `--no-open` chooses the
+/// browser, and an explicit `--window` wins on a platform that has no web
+/// view so the caller can report the clear error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WebShell {
+    Window,
+    Browser,
+}
+
+fn web_shell(window: bool, browser: bool, no_open: bool, supported: bool) -> Option<WebShell> {
+    if window && (browser || no_open) {
+        return None;
+    }
+    if window {
+        return Some(WebShell::Window);
+    }
+    if browser || no_open {
+        return Some(WebShell::Browser);
+    }
+    if supported {
+        return Some(WebShell::Window);
+    }
+    Some(WebShell::Browser)
+}
 
 fn version_requested(args: &[String]) -> bool {
     !args.iter().any(|arg| arg == "--headless")
@@ -1196,6 +1229,20 @@ fn print_sessions(found: &[(SystemTime, String)]) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_plain_launch_prefers_the_native_window() {
+        assert_eq!(web_shell(false, false, false, true), Some(WebShell::Window));
+        assert_eq!(
+            web_shell(false, false, false, false),
+            Some(WebShell::Browser)
+        );
+        assert_eq!(web_shell(false, true, false, true), Some(WebShell::Browser));
+        assert_eq!(web_shell(false, false, true, true), Some(WebShell::Browser));
+        assert_eq!(web_shell(true, false, false, false), Some(WebShell::Window));
+        assert_eq!(web_shell(true, true, false, true), None);
+        assert_eq!(web_shell(true, false, true, true), None);
+    }
 
     #[test]
     fn session_removal_accepts_both_command_forms() {
