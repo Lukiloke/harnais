@@ -140,7 +140,10 @@ struct Shared {
 impl Shared {
     fn new(config: Config, directory: PathBuf, resume: Option<Option<String>>) -> Result<Self> {
         let provider = Provider::new(config.clone())?;
-        let subagents = SubagentManager::new(provider.clone(), config.clone(), false);
+        // The browser has no prompt loop, so a worker that asked for a command
+        // approval would wait forever. Headless subagents deny the command and
+        // keep going instead.
+        let subagents = SubagentManager::new(provider.clone(), config.clone(), true);
         let store = SessionStore::default();
         let mut config = config;
         let mut messages = vec![Message::system(SYSTEM)];
@@ -1392,6 +1395,16 @@ mod tests {
         assert!(body.contains("already exists"), "{body}");
 
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn web_subagents_cannot_park_on_an_approval() {
+        let (shared, dir) = shared_for_approval("web-headless");
+        assert!(
+            shared.inner.lock().unwrap().subagents.is_headless(),
+            "a web subagent would wait forever for a prompt"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

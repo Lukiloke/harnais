@@ -123,6 +123,12 @@ impl SubagentManager {
         }
     }
 
+    /// True when a worker without an approval path must deny a gated command.
+    #[cfg(test)]
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
     pub fn default_mode(&self) -> PermissionMode {
         self.default_mode
             .lock()
@@ -595,6 +601,35 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(2),
             "a subagent that needs approval must not stall the caller"
         );
+    }
+
+    #[test]
+    fn a_headless_worker_denies_a_gated_command_without_parking() {
+        let config = test_config();
+        let provider = Provider::new(config.clone()).unwrap();
+        let manager = SubagentManager::new(provider, config, true);
+        let marker = crate::test_support::temp_dir("headless-deny").join("gated");
+        let command = format!("mkdir \"{}\"", marker.display());
+        let state = Arc::new(Mutex::new(AgentState {
+            id: "00000001".to_owned(),
+            name: "scout".to_owned(),
+            mode: PermissionMode::Allow,
+            status: AgentStatus::Running,
+            result: None,
+            pending_command: None,
+            cancelled: false,
+        }));
+        let started = std::time::Instant::now();
+        let output = manager.run_command(&state, &command);
+        assert!(
+            output.contains("headless subagents cannot receive approval"),
+            "a headless worker did not deny the command: {output}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "a headless worker parked on approval"
+        );
+        assert!(!marker.exists(), "a denied command still ran");
     }
 
     #[test]
