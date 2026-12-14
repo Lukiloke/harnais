@@ -120,8 +120,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;min-height:
 .btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--on-accent);border:none;font-weight:650}
 .btn.ghost{color:var(--text);opacity:.78}
 .btn.ghost:hover{opacity:1}
-.side{display:flex;flex-direction:column;gap:14px;min-height:0;overflow-y:auto}
-.panel{padding:14px 16px}
+.side{display:flex;flex-direction:column;gap:14px;min-height:0;overflow-y:auto;min-width:0}
+.panel{padding:14px 16px;overflow:hidden}
 .panel h2{margin:0 0 10px;font:600 11px/1 ui-sans-serif;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 .panel .row{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:3px 0}
 .panel .row span:last-child{color:var(--muted);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
@@ -362,9 +362,12 @@ function render(state) {
   $("reasoning").textContent = state.reasoning ? "◌ " + state.reasoning : "";
   $("stop").hidden = !state.busy;
   $("send").textContent = state.busy ? "Queue" : "Send";
-  $("hint").textContent = state.busy
-    ? "Working… Enter queues the message · Stop cancels the turn"
-    : "Enter sends · Shift+Enter newline · Ctrl+K skills";
+  // A poll must not wipe the result of an action before it can be read.
+  if (Date.now() >= hintUntil) {
+    $("hint").textContent = state.busy
+      ? "Working… Enter queues the message · Stop cancels the turn"
+      : "Enter sends · Shift+Enter newline · Ctrl+K skills";
+  }
 
   if (editing && !state.queue.some((item) => item.id === editing)) editing = null;
   const signature = JSON.stringify(state.queue);
@@ -461,7 +464,7 @@ async function refresh(force) {
     state = next;
     render(state);
   } catch (error) {
-    $("hint").textContent = "Connection lost: " + error.message;
+    setHint("Connection lost: " + error.message);
   }
 }
 
@@ -476,7 +479,7 @@ $("composer").addEventListener("submit", async (event) => {
     await api("/api/send", { text });
     await refresh(true);
   } catch (error) {
-    $("hint").textContent = "Cannot send: " + error.message;
+    setHint("Cannot send: " + error.message);
   }
   focusComposer();
 });
@@ -526,7 +529,7 @@ $("theme-menu").addEventListener("click", async (event) => {
     await api("/api/theme", { name: option.dataset.theme });
     await refresh(true);
   } catch (error) {
-    $("hint").textContent = "Cannot change theme: " + error.message;
+    setHint("Cannot change theme: " + error.message);
   }
   focusComposer();
 });
@@ -539,7 +542,7 @@ async function changeSetting(path, body) {
     await api(path, body);
     await refresh(true);
   } catch (error) {
-    $("hint").textContent = "Cannot apply: " + error.message;
+    setHint("Cannot apply: " + error.message);
   }
 }
 
@@ -560,13 +563,19 @@ $("thinking-input").addEventListener("change", (event) => {
 $("permissions-input").addEventListener("change", (event) => {
   changeSetting("/api/permissions", { mode: event.target.value });
 });
+function setHint(text) {
+  $("hint").textContent = text;
+  hintUntil = Date.now() + 5000;
+}
+let hintUntil = 0;
+
 async function compactContext() {
-  $("hint").textContent = "Compacting…";
+  setHint("Compacting…");
   try {
     await api("/api/compact", {});
     await refresh(true);
   } catch (error) {
-    $("hint").textContent = "Cannot compact: " + error.message;
+    setHint("Cannot compact: " + error.message);
   }
 }
 $("context").addEventListener("click", (event) => {
@@ -578,7 +587,7 @@ async function sessionAction(body) {
     await api("/api/session", body);
     await refresh(true);
   } catch (error) {
-    $("hint").textContent = "Cannot change session: " + error.message;
+    setHint("Cannot change session: " + error.message);
   }
   focusComposer();
 }
@@ -634,7 +643,7 @@ $("queue").addEventListener("click", async (event) => {
     try {
       if (text) await api("/api/queue", { op: "edit", id, text });
     } catch (error) {
-      $("hint").textContent = "Cannot edit: " + error.message;
+      setHint("Cannot edit: " + error.message);
     }
     editing = null;
     refresh(true).then(focusComposer);
@@ -680,7 +689,7 @@ document.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c" && state && state.busy) {
     event.preventDefault();
     api("/api/interrupt", {}).then(() => refresh(true)).catch((error) => {
-      $("hint").textContent = "Cannot stop: " + error.message;
+      setHint("Cannot stop: " + error.message);
     });
     return;
   }

@@ -2060,7 +2060,9 @@ mod tests {
             "the Stop button leaves the keyboard on a hidden button"
         );
         assert!(
-            body.contains("Cannot change theme: \" + error.message;\n  }\n  focusComposer();"),
+            body.contains(
+                "setHint(\"Cannot change theme: \" + error.message);\n  }\n  focusComposer();"
+            ),
             "a theme choice leaves the keyboard on a hidden menu item"
         );
         let _ = std::fs::remove_dir_all(dir);
