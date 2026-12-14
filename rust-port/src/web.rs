@@ -697,7 +697,7 @@ fn route(
                     inner.notice.push("new session".to_owned());
                     inner.version += 1;
                     drop(inner);
-                    return (200, json_type, state_json(shared).to_string());
+                    (200, json_type, state_json(shared).to_string())
                 }
                 "resume" => {
                     let path = {

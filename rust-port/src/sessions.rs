@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::{
     env,
     fs::{self, File},
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -93,6 +93,41 @@ struct SessionFile<'a> {
     saved_at: String,
     settings: &'a SessionSettings,
     messages: &'a [Message],
+}
+
+/// Reserves the session directory for one process.
+///
+/// A second instance would autosave over the same files, so it is told to
+/// stop instead. The marker is removed on a normal exit; after a crash it
+/// stays behind, and the operator removes it once the other process is gone.
+pub struct SessionLock {
+    path: PathBuf,
+}
+
+impl SessionLock {
+    pub fn acquire(dir: &Path) -> Result<Self> {
+        fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+        let path = dir.join(".harnais.lock");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| {
+                format!(
+                    "another harnais is already using {} (remove {} if that process is gone)",
+                    dir.display(),
+                    path.display()
+                )
+            })?;
+        let _ = writeln!(file, "{}", std::process::id());
+        Ok(Self { path })
+    }
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Owns the directory sessions are read from and written to.
@@ -668,6 +703,26 @@ mod tests {
     fn store() -> (SessionStore, PathBuf) {
         let path = temp_dir("sessions");
         (SessionStore::new(&path), path)
+    }
+
+    #[test]
+    fn one_process_holds_the_session_directory() {
+        let dir = temp_dir("session-lock");
+        let lock = SessionLock::acquire(&dir).unwrap();
+        let error = SessionLock::acquire(&dir)
+            .err()
+            .expect("a second instance must be refused")
+            .to_string();
+        assert!(
+            error.contains("another harnais is already using"),
+            "{error}"
+        );
+        drop(lock);
+        assert!(
+            SessionLock::acquire(&dir).is_ok(),
+            "a normal exit must release the directory"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

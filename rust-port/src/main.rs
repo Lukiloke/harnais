@@ -68,6 +68,10 @@ fn run() -> Result<i32> {
     }
     let directory = env::current_dir().context("could not determine current directory")?;
     sessions::migrate_legacy_state();
+    // One process per session directory: two autosavers would overwrite each
+    // other. The guard lives until `run` returns.
+    let _session_lock = sessions::SessionLock::acquire(SessionStore::default().dir())
+        .context("could not lock the session directory")?;
     let mut config = Config::discover(&directory)?;
     let headless = args.iter().any(|arg| arg == "--headless");
     if args.iter().any(|arg| arg == "--no-instructions") {
