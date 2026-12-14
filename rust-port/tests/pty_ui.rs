@@ -185,14 +185,23 @@ fn wait_for(capture: &Arc<Mutex<String>>, needle: &str, timeout: Duration) -> bo
 }
 
 /// The capture keeps earlier screens, so a plain "APPROVAL REQUIRED" search
-/// can match the previous modal. Wait until the modal has appeared `count`
-/// times before answering it.
-fn wait_for_approvals(capture: &Arc<Mutex<String>>, count: usize, limit: Duration) -> bool {
+/// can match the previous modal. Look only at the text after `marker`, the
+/// end of the previous turn, before answering.
+fn wait_for_after(
+    capture: &Arc<Mutex<String>>,
+    marker: &str,
+    needle: &str,
+    limit: Duration,
+) -> bool {
     let start = Instant::now();
     while start.elapsed() < limit {
-        if capture.lock().unwrap().matches("APPROVAL REQUIRED").count() >= count {
-            return true;
+        let text = capture.lock().unwrap();
+        if let Some(position) = text.rfind(marker) {
+            if text[position..].contains(needle) {
+                return true;
+            }
         }
+        drop(text);
         thread::sleep(Duration::from_millis(50));
     }
     false
@@ -642,9 +651,15 @@ fn terminal_approval_accepts_refuses_and_remembers() {
     assert!(!work.join(denied).exists(), "the denied command ran anyway");
 
     let allowed = "allowed-marker";
+    thread::sleep(Duration::from_millis(300));
     send(&tui.writer, format!("GATED {allowed}\r").as_bytes());
     assert!(
-        wait_for_approvals(&tui.capture, 2, Duration::from_secs(10)),
+        wait_for_after(
+            &tui.capture,
+            "GATED-DONE-1",
+            "APPROVAL REQUIRED",
+            Duration::from_secs(10)
+        ),
         "the second approval did not appear: {:?}",
         tui.capture.lock().unwrap()
     );
@@ -662,9 +677,15 @@ fn terminal_approval_accepts_refuses_and_remembers() {
 
     let always = "always-marker";
     let command = format!("GATED {always}\r");
+    thread::sleep(Duration::from_millis(600));
     send(&tui.writer, command.as_bytes());
     assert!(
-        wait_for_approvals(&tui.capture, 3, Duration::from_secs(10)),
+        wait_for_after(
+            &tui.capture,
+            "GATED-DONE-2",
+            "APPROVAL REQUIRED",
+            Duration::from_secs(10)
+        ),
         "the third approval did not appear: {:?}",
         tui.capture.lock().unwrap()
     );
