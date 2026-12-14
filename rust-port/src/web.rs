@@ -1521,6 +1521,22 @@ mod tests {
     }
 
     #[test]
+    fn the_page_starts_in_the_composer() {
+        let (shared, dir) = shared_for_approval("web-focus");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains("refresh(true).then(focusComposer)"),
+            "the page does not focus the composer when it opens"
+        );
+        assert!(
+            body.contains("function focusComposer()"),
+            "the composer focus helper is missing"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn query_parameters_are_read_by_name() {
         assert_eq!(
             query_param("token=deadbeef&x=1", "token"),

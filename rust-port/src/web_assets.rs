@@ -447,6 +447,7 @@ $("composer").addEventListener("submit", async (event) => {
   } catch (error) {
     $("hint").textContent = "Cannot send: " + error.message;
   }
+  focusComposer();
 });
 
 $("input").addEventListener("keydown", (event) => {
@@ -501,19 +502,25 @@ document.addEventListener("click", (event) => {
   if (!$("theme-menu").hidden && !event.target.closest(".theme-picker")) closeThemeMenu();
 });
 
+// The composer is the only field the user types into; after a modal or a
+// button click, focus must come back or the next key goes nowhere.
+function focusComposer() {
+  $("input").focus();
+}
+
 $("allow-always").addEventListener("click", async () => {
   await api("/api/approve", { allow: true, always: true });
-  refresh(true);
+  refresh(true).then(focusComposer);
 });
 
 $("allow").addEventListener("click", async () => {
   await api("/api/approve", { allow: true });
-  refresh(true);
+  refresh(true).then(focusComposer);
 });
 
 $("deny").addEventListener("click", async () => {
   await api("/api/approve", { allow: false });
-  refresh(true);
+  refresh(true).then(focusComposer);
 });
 
 $("queue").addEventListener("click", async (event) => {
@@ -751,7 +758,9 @@ $("drawer").addEventListener("click", async (event) => {
   }
 });
 
-refresh(true);
+// A native window opens with no address bar to click: start in the field the
+// user needs.
+refresh(true).then(focusComposer);
 setInterval(() => refresh(false), 700);
 </script>
 </body>
