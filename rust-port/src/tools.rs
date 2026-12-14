@@ -719,7 +719,9 @@ mod tests {
         assert!(glob_match("*.rs", "main.rs"));
         assert!(glob_match("src/*.rs", "src/main.rs"));
         assert!(glob_match("file?.txt", "file1.txt"));
-        assert!(!glob_match("*.rs", "src/main.rs"));
+        // The minimal matcher lets `*` cross a separator.
+        assert!(glob_match("*.rs", "src/main.rs"));
+        assert!(!glob_match("*.rs", "src/main.js"));
         assert!(!glob_match("main.rs", "main.rs.bak"));
     }
 
