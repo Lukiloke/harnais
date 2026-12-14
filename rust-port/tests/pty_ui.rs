@@ -8,7 +8,7 @@ use std::{
     net::{Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread,
@@ -54,11 +54,13 @@ fn start_stub() -> Stub {
     let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
+    let answers = Arc::new(AtomicUsize::new(0));
     thread::spawn(move || {
         while !flag.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    thread::spawn(move || serve(stream));
+                    let answers = Arc::clone(&answers);
+                    thread::spawn(move || serve(stream, answers));
                 }
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
@@ -67,7 +69,7 @@ fn start_stub() -> Stub {
     Stub { port, stop }
 }
 
-fn serve(mut stream: TcpStream) {
+fn serve(mut stream: TcpStream, answers: Arc<AtomicUsize>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut request = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -91,6 +93,26 @@ fn serve(mut stream: TcpStream) {
         }
     }
     let body = String::from_utf8_lossy(&request).to_string();
+    // The request also has headers; parse only the JSON body.
+    let json_body = body
+        .find("\r\n\r\n")
+        .map(|start| &body[start + 4..])
+        .unwrap_or(body.as_str());
+    let payload: serde_json::Value =
+        serde_json::from_str(json_body).unwrap_or(serde_json::Value::Null);
+    let messages = payload["messages"].as_array().cloned().unwrap_or_default();
+    let last_role = messages
+        .last()
+        .and_then(|message| message["role"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let last_user = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default()
+        .to_owned();
     let _ = stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
     );
@@ -98,6 +120,19 @@ fn serve(mut stream: TcpStream) {
         for index in 1..=40 {
             send_text(&mut stream, &format!("word{index} **bold** and *soft* "));
             thread::sleep(Duration::from_millis(120));
+        }
+    } else if body.contains("GATED ") {
+        if last_role == "tool" {
+            let answer = answers.fetch_add(1, Ordering::SeqCst) + 1;
+            send_text(&mut stream, &format!("GATED-DONE-{answer}"));
+        } else {
+            let marker = last_user.trim_start_matches("GATED ").trim();
+            send_tool(
+                &mut stream,
+                "gated-1",
+                "bash",
+                json!({"command": format!("mkdir \"{marker}\"")}),
+            );
         }
     } else {
         send_text(
@@ -108,6 +143,22 @@ fn serve(mut stream: TcpStream) {
     let _ = stream.write_all(b"data: [DONE]\n\n");
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn send_tool(stream: &mut TcpStream, id: &str, name: &str, arguments: serde_json::Value) {
+    let payload = json!({
+        "choices": [{
+            "index": 0,
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": id,
+                "type": "function",
+                "function": {"name": name, "arguments": arguments.to_string()}
+            }]}
+        }]
+    });
+    let _ = write!(stream, "data: {payload}\n\n");
+    let _ = stream.flush();
 }
 
 fn send_text(stream: &mut TcpStream, text: &str) {
@@ -453,4 +504,189 @@ fn ctrl_c_interrupts_the_answer_and_idle_ctrl_c_exits() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(exited, "Ctrl+C at the prompt did not exit the shell");
+}
+
+struct Tui {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    // The master must outlive the test: dropping it closes the console and the
+    // child stops reading keys.
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    capture: Arc<Mutex<String>>,
+}
+
+/// Starts the full-screen shell with the stub provider. The caller kills it.
+fn start_tui(port: u16, work: &Path, home: &Path) -> Tui {
+    fs::write(
+        work.join("config.json"),
+        json!({
+            "base_url": format!("http://127.0.0.1:{port}/v1"),
+            "model": "stub-model",
+            "api_key": "test-key",
+            "permissions": "allow",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("open pty");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_harnais"));
+    command.args(["--tui", "--no-instructions"]);
+    command.cwd(work);
+    command.env("USERPROFILE", home);
+    command.env("HOME", home);
+    command.env("HARNESS_API_KEY", "test-key");
+    let child = pair.slave.spawn_command(command).expect("spawn harnais");
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().expect("pty reader");
+    let writer = Arc::new(Mutex::new(pair.master.take_writer().expect("pty writer")));
+
+    let capture = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&capture);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => sink
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buffer[..read])),
+            }
+        }
+    });
+    // ConPTY asks for the cursor position; answer it so it forwards output.
+    let reply = Arc::clone(&writer);
+    let seen = Arc::clone(&capture);
+    thread::spawn(move || loop {
+        if seen.lock().unwrap().contains("\x1b[6n") {
+            send(&reply, b"\x1b[1;1R");
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    });
+    thread::sleep(Duration::from_millis(2500));
+    Tui {
+        child,
+        _master: pair.master,
+        writer,
+        capture,
+    }
+}
+
+#[test]
+fn terminal_approval_accepts_refuses_and_remembers() {
+    let stub = start_stub();
+    let work = scratch("approval-work");
+    let home = scratch("approval-home");
+    let mut tui = start_tui(stub.port, &work, &home);
+
+    // Relative markers keep the command free of backslashes, which the shell
+    // would treat as escapes.
+    let denied = "denied-marker";
+    send(&tui.writer, format!("GATED {denied}\r").as_bytes());
+    assert!(
+        wait_for(&tui.capture, "APPROVAL REQUIRED", Duration::from_secs(10)),
+        "the approval modal never appeared: {:?}",
+        tui.capture.lock().unwrap()
+    );
+    assert!(wait_for(
+        &tui.capture,
+        "Run this command?",
+        Duration::from_secs(5)
+    ));
+    assert!(
+        wait_for(
+            &tui.capture,
+            "y yes · a always · n/Esc no",
+            Duration::from_secs(5)
+        ),
+        "the key hint is missing, the modal may have clipped it: {:?}",
+        tui.capture.lock().unwrap()
+    );
+    // Keep the rendered screen for the visual review.
+    fs::write(
+        work.join("modal-screen.txt"),
+        tui.capture.lock().unwrap().as_str(),
+    )
+    .unwrap();
+    send(&tui.writer, b"n");
+    assert!(
+        wait_for(&tui.capture, "GATED-DONE-1", Duration::from_secs(15)),
+        "the denied turn did not finish: {:?}",
+        tui.capture.lock().unwrap()
+    );
+    assert!(!work.join(denied).exists(), "the denied command ran anyway");
+
+    let allowed = "allowed-marker";
+    send(&tui.writer, format!("GATED {allowed}\r").as_bytes());
+    assert!(wait_for(
+        &tui.capture,
+        "APPROVAL REQUIRED",
+        Duration::from_secs(10)
+    ));
+    thread::sleep(Duration::from_millis(300));
+    send(&tui.writer, b"y");
+    assert!(
+        wait_for(&tui.capture, "GATED-DONE-2", Duration::from_secs(15)),
+        "the accepted turn did not finish: {:?}",
+        tui.capture.lock().unwrap()
+    );
+    assert!(
+        work.join(allowed).exists(),
+        "the accepted command did not run"
+    );
+
+    let always = "always-marker";
+    let command = format!("GATED {always}\r");
+    send(&tui.writer, command.as_bytes());
+    assert!(wait_for(
+        &tui.capture,
+        "APPROVAL REQUIRED",
+        Duration::from_secs(10)
+    ));
+    thread::sleep(Duration::from_millis(300));
+    send(&tui.writer, b"a");
+    assert!(
+        wait_for(&tui.capture, "GATED-DONE-3", Duration::from_secs(15)),
+        "the always turn did not finish: {:?}",
+        tui.capture.lock().unwrap()
+    );
+    assert!(
+        work.join(always).exists(),
+        "the always-approved command did not run"
+    );
+
+    // The same command again must run without a new prompt.
+    let before = tui
+        .capture
+        .lock()
+        .unwrap()
+        .matches("APPROVAL REQUIRED")
+        .count();
+    send(&tui.writer, command.as_bytes());
+    let start = Instant::now();
+    loop {
+        let text = tui.capture.lock().unwrap().clone();
+        if text.contains("GATED-DONE-4") {
+            break;
+        }
+        if text.matches("APPROVAL REQUIRED").count() > before {
+            send(&tui.writer, b"n");
+            panic!("the always key did not remember the command");
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "the repeat did not finish: {text:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = tui.child.kill();
 }
