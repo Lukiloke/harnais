@@ -1553,6 +1553,24 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_drawer_or_a_queue_edit_returns_the_keyboard() {
+        let (shared, dir) = shared_for_approval("web-focus-return");
+        let (status, _, body) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            body.contains(
+                "$(\"drawer-close\").addEventListener(\"click\", () => { $(\"drawer\").hidden = true; focusComposer(); });"
+            ),
+            "closing the drawer leaves the keyboard nowhere"
+        );
+        assert!(
+            body.contains("render(state);\n    focusComposer();"),
+            "cancelling a queue edit leaves the keyboard nowhere"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn query_parameters_are_read_by_name() {
         assert_eq!(
             query_param("token=deadbeef&x=1", "token"),

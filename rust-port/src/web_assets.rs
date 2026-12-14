@@ -541,6 +541,7 @@ $("queue").addEventListener("click", async (event) => {
   if (button.dataset.cancel) {
     editing = null;
     render(state);
+    focusComposer();
     return;
   }
   if (button.dataset.save) {
@@ -551,7 +552,7 @@ $("queue").addEventListener("click", async (event) => {
       $("hint").textContent = "Cannot edit: " + error.message;
     }
     editing = null;
-    refresh(true);
+    refresh(true).then(focusComposer);
     return;
   }
   if (button.dataset.delete) await api("/api/queue", { op: "delete", id });
@@ -567,7 +568,7 @@ $("welcome").addEventListener("click", (event) => {
   $("composer").requestSubmit();
 });
 
-$("drawer-close").addEventListener("click", () => { $("drawer").hidden = true; });
+$("drawer-close").addEventListener("click", () => { $("drawer").hidden = true; focusComposer(); });
 $("skills-btn").addEventListener("click", () => openSkills());
 let pendingConfirm = null;
 
@@ -613,6 +614,7 @@ document.addEventListener("keydown", (event) => {
     $("drawer").hidden = true;
     editing = null;
     if (state) render(state);
+    focusComposer();
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
