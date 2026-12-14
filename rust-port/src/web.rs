@@ -1487,6 +1487,16 @@ mod tests {
     }
 
     #[test]
+    fn a_compact_failure_does_not_repeat_its_prefix() {
+        let page = crate::web_assets::PAGE;
+        assert!(
+            page.contains(r#"replace(/^cannot compact:\s*/i, "")"#),
+            "the compact error keeps the prefix ops::compact already added"
+        );
+        assert!(page.contains("setHint(\"Cannot compact: \""));
+    }
+
+    #[test]
     fn the_permission_select_posts_to_the_route() {
         let page = crate::web_assets::PAGE;
         assert!(

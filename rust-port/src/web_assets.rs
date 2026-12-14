@@ -577,7 +577,8 @@ async function compactContext() {
     hintUntil = 0;
     await refresh(true);
   } catch (error) {
-    setHint("Cannot compact: " + error.message);
+    // `ops::compact` already says "cannot compact"; do not say it twice.
+    setHint("Cannot compact: " + String(error.message).replace(/^cannot compact:\s*/i, ""));
   }
 }
 $("context").addEventListener("click", (event) => {
