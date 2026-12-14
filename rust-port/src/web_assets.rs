@@ -411,7 +411,8 @@ function render(state) {
     row("thinking", state.meta.thinking) +
     row("permissions", state.meta.permissions) +
     row("skill", state.meta.active_skill || "none") +
-    row("tokens", state.meta.tokens.total + " total");
+    row("tokens", state.meta.tokens.total + " total") +
+    '<button class="btn ghost" id="compact-btn" title="Summarize the history and keep the last turn">Compact context</button>';
 
   $("skills").innerHTML = state.meta.skills.length
     ? state.meta.skills.map((name) => '<div class="item">· ' + escapeHtml(name) + "</div>").join("")
@@ -542,8 +543,17 @@ $("model-input").addEventListener("change", () => {
 $("thinking-input").addEventListener("change", (event) => {
   changeSetting("/api/thinking", { level: event.target.value });
 });
-$("permissions-input").addEventListener("change", (event) => {
-  changeSetting("/api/permissions", { mode: event.target.value });
+async function compactContext() {
+  $("hint").textContent = "Compacting…";
+  try {
+    await api("/api/compact", {});
+    await refresh(true);
+  } catch (error) {
+    $("hint").textContent = "Cannot compact: " + error.message;
+  }
+}
+$("context").addEventListener("click", (event) => {
+  if (event.target.id === "compact-btn") compactContext();
 });
 
 // The composer is the only field the user types into; after a modal or a

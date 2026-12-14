@@ -685,6 +685,36 @@ fn route(
             drop(inner);
             (200, json_type, state_json(shared).to_string())
         }
+        ("POST", "/api/compact") => {
+            let (mut messages, provider, busy) = {
+                let Ok(inner) = shared.inner.lock() else {
+                    return (
+                        500,
+                        json_type,
+                        json!({"error": "state unavailable"}).to_string(),
+                    );
+                };
+                (inner.messages.clone(), inner.provider.clone(), inner.busy)
+            };
+            if busy {
+                return (
+                    409,
+                    json_type,
+                    json!({"error": "a turn is running"}).to_string(),
+                );
+            }
+            match crate::ops::compact(&mut messages, &provider) {
+                Ok(note) => {
+                    let mut inner = shared.inner.lock().unwrap();
+                    inner.messages = messages;
+                    inner.notice.push(note);
+                    inner.version += 1;
+                    drop(inner);
+                    (200, json_type, state_json(shared).to_string())
+                }
+                Err(error) => (400, json_type, json!({"error": error}).to_string()),
+            }
+        }
         ("POST", "/api/save") => {
             {
                 let mut inner = shared.inner.lock().unwrap();
@@ -1312,6 +1342,46 @@ mod tests {
             &json!({"mode": "yolo"}),
         );
         assert_eq!(status, 400, "an unknown mode must be refused");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_compact_route_replaces_the_history_with_a_summary() {
+        use crate::test_support::{MockServer, Reply};
+        let dir = crate::test_support::temp_dir("web-compact");
+        let mock = MockServer::start(vec![Reply {
+            status: 200,
+            content_type: "application/json",
+            body: json!({
+                "choices": [{"message": {"role": "assistant", "content": "short summary"}}]
+            })
+            .to_string(),
+        }]);
+        std::fs::write(
+            dir.join("config.json"),
+            json!({"base_url": mock.base_url, "model": "test", "api_key": "x"}).to_string(),
+        )
+        .unwrap();
+        let config = Config::discover(&dir).unwrap();
+        let shared = Arc::new(Shared::new(config, dir.clone(), None).unwrap());
+        {
+            let mut inner = shared.inner.lock().unwrap();
+            inner.messages.push(Message::user("first"));
+            inner.messages.push(Message::user("second"));
+        }
+
+        let (status, _, body) = route(&shared, "POST", "/api/compact", &json!({}));
+        assert_eq!(status, 200, "{body}");
+        let inner = shared.inner.lock().unwrap();
+        assert!(
+            inner.messages.iter().any(|message| matches!(
+                message,
+                Message::System { content } if content.contains("short summary")
+            )),
+            "the summary must replace the old history"
+        );
+        assert!(inner.notice.iter().any(|line| line.contains("compacted")));
+        drop(inner);
         let _ = std::fs::remove_dir_all(dir);
     }
 
