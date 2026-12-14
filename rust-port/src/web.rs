@@ -1487,6 +1487,19 @@ mod tests {
     }
 
     #[test]
+    fn the_permission_select_posts_to_the_route() {
+        let page = crate::web_assets::PAGE;
+        assert!(
+            page.contains(r#"$("permissions-input").addEventListener("change""#),
+            "the permission select needs a change listener"
+        );
+        assert!(
+            page.contains(r#"changeSetting("/api/permissions""#),
+            "the change listener must post the new mode"
+        );
+    }
+
+    #[test]
     fn the_compact_route_replaces_the_history_with_a_summary() {
         use crate::test_support::{MockServer, Reply};
         let dir = crate::test_support::temp_dir("web-compact");

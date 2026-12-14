@@ -557,6 +557,9 @@ $("model-input").addEventListener("change", () => {
 $("thinking-input").addEventListener("change", (event) => {
   changeSetting("/api/thinking", { level: event.target.value });
 });
+$("permissions-input").addEventListener("change", (event) => {
+  changeSetting("/api/permissions", { mode: event.target.value });
+});
 async function compactContext() {
   $("hint").textContent = "Compacting…";
   try {
