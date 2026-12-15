@@ -272,15 +272,21 @@ pub fn glob_files(pattern: &str) -> Result<String> {
         .filter_map(|path| {
             let relative = path.strip_prefix(&cwd).ok()?;
             let relative = relative.to_string_lossy().replace('\\', "/");
-            glob_match(pattern, &relative).then_some(relative)
+            glob_matches_any(pattern, &relative).then_some(relative)
         })
         .collect();
     found.sort();
+    let truncated = found.len() > 200;
     found.truncate(200);
     if found.is_empty() {
         return Ok("(no matches)".to_owned());
     }
-    Ok(found.join("\n"))
+    let mut listing = found.join("\n");
+    // A silent cut lets the model conclude that the rest does not exist.
+    if truncated {
+        listing.push_str("\n(truncated at 200 matches; narrow the pattern)");
+    }
+    Ok(listing)
 }
 
 /// Searches text files below `path` (default: the working directory).
@@ -338,6 +344,23 @@ fn walk_files(directory: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// `**/` matches zero or more directories: the plain matcher requires the
+/// separator, so `**/*.rs` (the pattern the tool schema suggests) listed no
+/// top-level file at all.
+fn glob_matches_any(pattern: &str, text: &str) -> bool {
+    if glob_match(pattern, text) {
+        return true;
+    }
+    let mut reduced = pattern.to_owned();
+    while let Some(position) = reduced.find("**/") {
+        reduced.replace_range(position..position + 3, "");
+        if glob_match(&reduced, text) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Minimal `*`/`?` glob used by `glob_files`.
@@ -723,6 +746,18 @@ mod tests {
         assert!(glob_match("*.rs", "src/main.rs"));
         assert!(!glob_match("*.rs", "src/main.js"));
         assert!(!glob_match("main.rs", "main.rs.bak"));
+    }
+
+    #[test]
+    fn a_globstar_matches_files_at_the_top_of_the_tree() {
+        // The tool description offers `**/*.rs`, so it must not hide a file
+        // that sits directly in the working directory.
+        assert!(glob_matches_any("**/*.rs", "main.rs"));
+        assert!(glob_matches_any("**/*.rs", "src/main.rs"));
+        assert!(glob_matches_any("src/**/*.rs", "src/main.rs"));
+        assert!(glob_matches_any("src/**/*.rs", "src/deep/main.rs"));
+        assert!(!glob_matches_any("**/*.rs", "src/main.js"));
+        assert!(!glob_matches_any("src/**/*.rs", "other/main.rs"));
     }
 
     #[test]
