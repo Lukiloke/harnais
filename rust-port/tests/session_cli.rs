@@ -375,6 +375,90 @@ fn the_window_option_is_rejected_with_the_terminal_shell() {
 }
 
 #[test]
+fn help_and_version_answer_without_a_config_file() {
+    let root = scratch("help-version");
+    let work = root.join("work");
+    let home = root.join("home");
+    // Deliberately no config.json: these two flags must answer before the
+    // config search, or a new user could not read the usage at all.
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    for flag in ["--help", "-h"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+            .arg(flag)
+            .current_dir(&work)
+            .env("USERPROFILE", &home)
+            .env("HOME", &home)
+            .env("HARNATS_STATE_DIR", home.join(".harnais"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run harnais");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{flag}: stderr:\n{stderr}");
+        assert!(stdout.contains("usage: harnais"), "{flag}:\n{stdout}");
+        assert!(
+            stdout.contains("--headless"),
+            "{flag} must list the headless mode:\n{stdout}"
+        );
+        assert!(
+            !stderr.contains("config.json not found"),
+            "{flag} looked for a config file first:\n{stderr}"
+        );
+    }
+    for flag in ["--version", "-V"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+            .arg(flag)
+            .current_dir(&work)
+            .env("USERPROFILE", &home)
+            .env("HOME", &home)
+            .env("HARNATS_STATE_DIR", home.join(".harnais"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run harnais");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{flag}");
+        assert_eq!(
+            stdout.trim(),
+            format!("harnais {}", env!("CARGO_PKG_VERSION")),
+            "{flag} printed the wrong version"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn skills_lists_the_project_skills_and_shows_their_prompt() {
+    let root = scratch("skills-cli");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let skill = work.join(".harnais").join("skills").join("review");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review diffs for bugs\ntools: [read_file]\n---\nBE-STRICT-MARKER\n",
+    )
+    .unwrap();
+
+    let (stdout, stderr) = run(
+        &home,
+        &work,
+        &["--classic"],
+        "/skills\n/skills show review\n/exit\n",
+    );
+    assert!(
+        stdout.contains("review \u{b7} Review diffs for bugs \u{b7} tools: read_file"),
+        "the skill list did not name the skill and its tools.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("BE-STRICT-MARKER"),
+        "/skills show did not print the prompt.\nstdout:\n{stdout}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn json_without_headless_is_a_usage_error() {
     let root = scratch("json-usage-cli");
     let work = root.join("work");
