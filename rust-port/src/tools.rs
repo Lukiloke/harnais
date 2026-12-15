@@ -294,6 +294,11 @@ pub fn grep_files(pattern: &str, path: Option<&str>) -> Result<String> {
     let root = path
         .map(PathBuf::from)
         .unwrap_or(std::env::current_dir().context("cannot determine current directory")?);
+    // A typo in the path used to read as "(no matches)", which tells the
+    // model the string is absent from a tree that was never read.
+    if !root.exists() {
+        bail!("no such file or directory: {}", root.display());
+    }
     let mut files = Vec::new();
     if root.is_file() {
         files.push(root.clone());
@@ -770,6 +775,18 @@ mod tests {
         assert_eq!(
             grep_files("absent", Some(path.to_str().unwrap())).unwrap(),
             "(no matches)"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn grep_reports_a_missing_path_instead_of_no_matches() {
+        let dir = crate::test_support::temp_dir("grep-missing");
+        let missing = dir.join("absent.txt");
+        let error = grep_files("needle", Some(missing.to_str().unwrap())).unwrap_err();
+        assert!(
+            error.to_string().contains("no such file or directory"),
+            "{error}"
         );
         let _ = fs::remove_dir_all(dir);
     }
