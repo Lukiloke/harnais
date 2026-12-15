@@ -3,6 +3,7 @@ use rustyline::error::ReadlineError;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::path::Path;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -517,19 +518,43 @@ fn confirm_action_with(
 /// Shows the pending worktree changes before a command that looks like it
 /// writes, without asking for a shell approval.
 fn show_diff_preview(command: &str) {
+    if let Some(preview) = diff_preview(command) {
+        println!("{DIM}{preview}\x1b[0m");
+    }
+}
+
+/// The `git diff --stat` preview for the approval panel, run in the directory
+/// the command will use.
+fn diff_preview(command: &str) -> Option<String> {
+    diff_preview_in(command, &std::env::current_dir().ok()?)
+}
+
+/// `None` when the command does not look like a write, when git is absent,
+/// when the directory is not a repository, or when the worktree is clean.
+///
+/// The old version printed whatever `git diff --stat` wrote, so an approval
+/// outside a repository showed git's `fatal: not a git repository` line as if
+/// it were a diff.
+fn diff_preview_in(command: &str, directory: &Path) -> Option<String> {
     let first = command.lines().next().unwrap_or_default();
     let writes = first.contains('>')
         || ["rm ", "mv ", "cp ", "mkdir ", "touch "]
             .iter()
             .any(|prefix| first.starts_with(prefix));
     if !writes {
-        return;
+        return None;
     }
-    if let Ok(diff) = crate::tools::run_bash("git diff --stat") {
-        if diff != "(no output)" {
-            println!("{DIM}{diff}\x1b[0m");
-        }
+    let output = std::process::Command::new("git")
+        .args(["diff", "--stat"])
+        .current_dir(directory)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 /// Executes one parsed tool call and returns the command label plus tool output.
@@ -1336,6 +1361,83 @@ mod tests {
         assert_ne!(output, "(denied by user)");
         assert!(allowed.exists(), "an explicit yes must run the command");
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn git_available() -> bool {
+        std::process::Command::new("git")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn run_git(directory: &Path, arguments: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(arguments)
+            .current_dir(directory)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {arguments:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn the_approval_preview_shows_only_real_pending_changes() {
+        if !git_available() {
+            return;
+        }
+        let dir = crate::test_support::temp_dir("diff-preview");
+        run_git(&dir, &["init", "-q"]);
+        fs::write(dir.join("notes.txt"), "one\n").unwrap();
+        run_git(&dir, &["add", "notes.txt"]);
+        run_git(
+            &dir,
+            &[
+                "-c",
+                "user.name=Preview Test",
+                "-c",
+                "user.email=preview@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+
+        // A clean worktree and a read-only command show nothing at all.
+        assert_eq!(
+            diff_preview_in("mkdir build", &dir),
+            None,
+            "a clean worktree must not show a preview"
+        );
+        assert_eq!(diff_preview_in("ls -la", &dir), None);
+
+        // The preview must describe the change that is really pending.
+        fs::write(dir.join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+        let preview = diff_preview_in("mkdir build", &dir).expect("pending changes must be shown");
+        assert!(preview.contains("notes.txt"), "{preview}");
+        assert!(
+            preview.contains("2 ++"),
+            "the preview must carry git's real line count: {preview}"
+        );
+
+        // Outside a repository git fails; its fatal line is not a diff. The
+        // scratch directory lives inside this repository, so a directory under
+        // the system temp root is the one case git cannot resolve.
+        let outside = std::env::temp_dir().join(format!("harnais-preview-{}", std::process::id()));
+        if fs::create_dir_all(&outside).is_ok() {
+            assert_eq!(
+                diff_preview_in("mkdir build", &outside),
+                None,
+                "a git fatal error was printed as a preview"
+            );
+            let _ = fs::remove_dir_all(&outside);
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
