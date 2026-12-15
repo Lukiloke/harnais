@@ -239,20 +239,35 @@ pub fn write_file(path: &str, content: &str) -> Result<String> {
     Ok(format!("wrote {} bytes to {path}", content.len()))
 }
 
+/// Converts every line ending to CRLF without doubling an existing one.
+fn to_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
 /// Replaces exactly one occurrence of `old` with `new`.
 pub fn edit_file(path: &str, old: &str, new: &str) -> Result<String> {
     if old.is_empty() {
         bail!("old text must not be empty");
     }
     let text = fs::read_to_string(path).with_context(|| format!("cannot read {path}"))?;
-    let matches = text.matches(old).count();
+    let mut needle = old.to_owned();
+    let mut replacement = new.to_owned();
+    let mut matches = text.matches(old).count();
+    if matches == 0 && text.contains("\r\n") {
+        // `read_file` shows lines without their carriage returns, so a model
+        // copying a CRLF passage back sends LF-only text and the edit missed.
+        // Retry with the file's own line ending; the new text follows it too.
+        needle = to_crlf(old);
+        replacement = to_crlf(new);
+        matches = text.matches(&needle).count();
+    }
     if matches == 0 {
         bail!("text not found in {path}");
     }
     if matches > 1 {
         bail!("text appears {matches} times in {path}; make it unique");
     }
-    let updated = text.replacen(old, new, 1);
+    let updated = text.replacen(&needle, &replacement, 1);
     crate::atomic::write_atomic(Path::new(path), updated.as_bytes())
         .with_context(|| format!("cannot write {path}"))?;
     Ok(format!(
@@ -739,6 +754,23 @@ mod tests {
         assert!(edit_file(&path, "missing", "x").is_err());
         write_file(&path, "same same").unwrap();
         assert!(edit_file(&path, "same", "x").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edit_file_accepts_lf_text_for_a_crlf_file() {
+        let dir = crate::test_support::temp_dir("file-tools-crlf");
+        let path = dir.join("windows.txt");
+        let path = path.to_string_lossy().into_owned();
+        fs::write(&path, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+        // `read_file` hides the carriage returns, so the model sends LF back.
+        let read = read_file(&path, 1, 10).unwrap();
+        assert!(read.contains("2: beta"), "{read}");
+        edit_file(&path, "beta\ngamma", "BETA\nGAMMA").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "alpha\r\nBETA\r\nGAMMA\r\n"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
