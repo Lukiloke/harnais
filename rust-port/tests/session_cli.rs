@@ -428,6 +428,25 @@ fn help_and_version_answer_without_a_config_file() {
 }
 
 #[test]
+fn cancelling_an_unknown_subagent_says_no_running_worker() {
+    let root = scratch("subagent-cancel-cli");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let (stdout, stderr) = run(
+        &home,
+        &work,
+        &["--classic"],
+        "/subagents cancel nope\n/exit\n",
+    );
+    assert!(
+        stdout.contains("no running subagent with id 'nope'"),
+        "/subagents cancel did not name the running set.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn skills_lists_the_project_skills_and_shows_their_prompt() {
     let root = scratch("skills-cli");
     let work = root.join("work");

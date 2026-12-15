@@ -1922,7 +1922,11 @@ impl App {
                     self.screen
                         .note(format!("subagent {id}: cancellation requested"));
                 } else {
-                    self.screen.note(format!("no subagent with id '{id}'"));
+                    // A finished worker is not cancellable either, so the
+                    // message names the running set instead of claiming the
+                    // id never existed.
+                    self.screen
+                        .note(format!("no running subagent with id '{id}'"));
                 }
             }
             Command::SubagentPermissions(mode) => match mode.and_then(PermissionMode::parse) {

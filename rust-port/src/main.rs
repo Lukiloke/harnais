@@ -563,7 +563,10 @@ fn run_interactive(
                     statusbar::set_agents(subagents.busy_names().len());
                     println!("{DIM}subagent {id}: cancellation requested\x1b[0m");
                 } else {
-                    println!("{DIM}no subagent with id '{id}'\x1b[0m");
+                    // A finished worker is not cancellable either, so the
+                    // message names the running set instead of claiming the
+                    // id never existed.
+                    println!("{DIM}no running subagent with id '{id}'\x1b[0m");
                 }
             }
             Command::SubagentPermissions(mode) => match mode.and_then(PermissionMode::parse) {
