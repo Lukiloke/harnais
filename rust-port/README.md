@@ -11,6 +11,7 @@ builds from.
 
 ## Features
 
+- Native desktop window (WebView2 on Windows) showing the page `--web` serves in a browser
 - Interactive TUI: streaming Markdown, compact tool panels, anchored status bar
 - Three visual themes (`orbit`, `atelier`, `flux`) switched with `/theme`
 - Shell tool (`bash`), native file tools and three permission modes
@@ -29,7 +30,9 @@ cargo build --release --manifest-path rust-port/Cargo.toml
 
 cp config.example.json config.json          # base_url, model, permissions
 echo 'HARNESS_API_KEY=sk-...' >> .env       # or put api_key in config.json
-./rust-port/target/release/harnais          # interactive
+./rust-port/target/release/harnais          # native window
+./rust-port/target/release/harnais --tui    # terminal, full-screen shell
+./rust-port/target/release/harnais --web    # same page in a browser
 ./rust-port/target/release/harnais --resume # reopen a session
 ./rust-port/target/release/harnais --model gpt-5 --no-instructions
 ```
@@ -143,8 +146,9 @@ through a unique same-directory temp file and an atomic rename.
 
 ## Full-screen interface
 
-On a terminal, the binary opens a full-screen shell (`src/tui.rs`) instead of
-writing into the scrollback. The layout has three panes:
+`--tui` opens the full-screen shell (`src/tui.rs`) instead of writing into the
+scrollback. A launch without a mode flag opens the native window instead, so
+this shell is opt-in on a terminal. The layout has three panes:
 
 - **Harnais rail**: theme label and tagline, saved sessions, context (model,
   working directory, active skill, thinking level) and the skills found in the

@@ -33,6 +33,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | `allow:` / `permissions` restreignent la politique globale | Livré et vérifié | P0 | Tests unitaires : un skill ne peut pas élargir les permissions. |
 | Export/import JSON versionné, installation atomique | Livré et vérifié | P1 | Test de round-trip export/import et d'installation. |
 | Commandes `/skills`, `/skill`, `/skills show|rm` | Livré, non vérifié | P1 | Le stockage est testé ; la sortie terminal et les confirmations ne le sont pas. |
+| Marketplace (`/skills marketplace|catalog|scan|install`) | Livré, vérifié unitairement | P2 | Tests `remote_skills`, `remote_skill`, `install` et `install_catalog` ; le téléchargement réel n'est pas exercé. |
 | Un modèle ou un budget propre à un skill | À faire | P3 | Utile pour des skills coûteux, mais aucun besoin immédiat démontré. |
 
 ## 3. Outils et permissions
@@ -67,7 +68,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | Élagage des autosaves sans supprimer la session active | Livré et vérifié | P0 | Test processus avec 55 autosaves plus récents et test unitaire dédié. |
 | Export/import et réparation d'un échange d'outils incomplet | Livré et vérifié | P1 | Tests de sanitisation et de round-trip. |
 | Reprise des permissions, du niveau de réflexion et du dossier | Livré et vérifié | P1 | Tests unitaires ; le modèle actif reste celui de la session, par choix. |
-| Sessions concurrentes ou verrou inter-processus | À faire | P2 | Deux instances peuvent écrire la même session ; aucun verrou n'existe. |
+| Verrou de session inter-processus | Livré et vérifié | P0 | `SessionLock` refuse une seconde instance et reprend un verrou dont le PID est mort. Tests `one_process_holds_the_session_directory` et `a_lock_from_a_dead_process_is_reclaimed`. |
 
 ## 6. CLI et interface terminal
 
@@ -75,7 +76,8 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 |---|---|---|---|
 | `--resume [nom]` | Livré et vérifié | P0 | Test processus sur le binaire réel. |
 | Mode headless, `--context`, `--permissions`, `--yes` | Livré et vérifié pour le parseur et l'agent | P1 | Tests du parseur et de la boucle headless ; pas de test processus complet. |
-| Interface plein écran : rail, transcript, activité, saisie, barre d'état | Livré, vérifié dans un PTY | P0 | Un ConPTY réel lance le binaire : trois panneaux, tour avec outil, changement de thème, redimensionnement et sortie à 0. Le rendu n'est pas jugé automatiquement. |
+| Interface plein écran : rail, transcript, activité, saisie, barre d'état | Livré, vérifié dans un PTY | P0 | Un ConPTY réel lance le binaire : trois panneaux, tour avec outil, changement de thème, redimensionnement et sortie à 0. Le rendu n'est pas jugé automatiquement. Depuis `--tui` : le lancement sans drapeau ouvre la fenêtre native. |
+| Fenêtre native et page web (`--window`, `--web`) | Livré, vérifié par tests de page | P1 | Routes `/api/*` testées (`the_custom_pickers_drive_the_hidden_selects`, `the_permission_select_posts_to_the_route`), page testée dans les trois thèmes et trois largeurs (`the_page_survives_every_theme_and_width`) et capturée dans la vraie fenêtre WebView2. |
 | Mode de repli `--classic` et REPL pour les pipes | Livré et vérifié | P1 | `main.rs` garde le REPL existant quand stdin/stdout n'est pas un terminal, ou avec `--classic`. |
 | Trois thèmes (`orbit`, `atelier`, `flux`) via `/theme` | Livré, vérifié dans un PTY | P1 | Parsing, palettes et sauvegarde testés ; les trois thèmes repeignent la nouvelle mise en page et le choix est relu dans `config.json`. |
 | `--version`, `--help`, erreurs d'usage | Livré, non vérifié | P2 | Vérifiés manuellement, pas dans la suite automatique. |
@@ -109,7 +111,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 
 ## Couverture réellement exercée
 
-- `cargo test --all-targets` : **214 tests** dans le binaire, **4 tests pty**
+- `cargo test --all-targets` : **248 tests** dans le binaire, **4 tests pty**
   et **6 tests processus** dans `tests/`, tous verts.
 - Le test E2E vérifie : requête, prompt système, `AGENTS.md`, skill, filtrage
   des outils, cycle `write_file`/`read_file`, résultat renvoyé au modèle,
