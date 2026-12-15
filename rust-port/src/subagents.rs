@@ -546,7 +546,7 @@ fn string_arg<'a>(args: &'a Map<String, Value>, key: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, net::TcpListener, thread};
 
     fn test_config() -> Config {
         let dir = crate::test_support::temp_dir("subagents");
@@ -691,6 +691,88 @@ mod tests {
         assert!(!at_capacity(3));
         assert!(at_capacity(4));
         assert!(at_capacity(5));
+    }
+
+    /// A server that accepts a request and never answers, so a worker that
+    /// reaches it stays `running` for the length of the test.
+    fn hanging_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind hanging server");
+        let address = listener.local_addr().expect("hanging server address");
+        thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..8 {
+                match listener.accept() {
+                    Ok((stream, _)) => held.push(stream),
+                    Err(_) => return,
+                }
+            }
+        });
+        format!("http://{address}/v1")
+    }
+
+    fn manager_for(base_url: &str) -> (SubagentManager, std::path::PathBuf) {
+        let (config, dir) = crate::test_support::make_config(base_url, serde_json::json!({}));
+        let provider = Provider::new(config.clone()).unwrap();
+        (SubagentManager::new(provider, config, false), dir)
+    }
+
+    fn spawn_args(name: &str) -> Map<String, Value> {
+        let mut args = Map::new();
+        args.insert("name".into(), Value::String(name.to_owned()));
+        args.insert(
+            "task".into(),
+            Value::String("wait for the reply".to_owned()),
+        );
+        args
+    }
+
+    #[test]
+    fn four_running_workers_fill_the_limit_and_a_fifth_is_refused() {
+        let (manager, dir) = manager_for(&hanging_server());
+        for index in 1..=MAX_ACTIVE_SUBAGENTS {
+            let reply = manager.handle_tool("spawn_subagent", &spawn_args(&format!("w{index}")));
+            assert!(
+                reply.contains("started"),
+                "spawn {index} of {MAX_ACTIVE_SUBAGENTS} was refused: {reply}"
+            );
+        }
+        assert_eq!(manager.busy_names().len(), MAX_ACTIVE_SUBAGENTS);
+        let refused = manager.handle_tool("spawn_subagent", &spawn_args("overflow"));
+        assert_eq!(
+            refused,
+            format!(
+                "(error: {MAX_ACTIVE_SUBAGENTS} subagents are already running; wait for one to finish)"
+            )
+        );
+        assert_eq!(
+            manager.busy_names().len(),
+            MAX_ACTIVE_SUBAGENTS,
+            "a refused spawn must not add a worker"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cancelled_worker_refuses_to_run_its_next_command() {
+        let (manager, dir) = manager_for(&hanging_server());
+        let id = manager.spawn("scout", "wait", None);
+        let state = manager.inner.agents.lock().unwrap()[0].state.clone();
+        assert!(
+            !manager.cancel("no-such-id"),
+            "an unknown id must not report a cancelled worker"
+        );
+        state.lock().unwrap().pending_command = Some("queued".to_owned());
+        assert!(manager.cancel(&id), "a running worker must be cancellable");
+        assert!(
+            state.lock().unwrap().pending_command.is_none(),
+            "cancelling must drop the queued command"
+        );
+        // The real effect: the worker no longer runs shell commands.
+        assert_eq!(
+            manager.run_command(&state, "cd . && echo must-not-run"),
+            "(cancelled by user)"
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
