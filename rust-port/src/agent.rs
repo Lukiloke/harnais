@@ -593,7 +593,14 @@ fn run_tool(
         Ok(output) => output,
         Err(error) => format!("(tool error: {error:#})"),
     };
-    (format!("{name} {}", text_arg("path")), output)
+    // `glob` and `grep` take a pattern, not a path. Building the label from
+    // `path` left the tool card with the bare tool name, so a reader could not
+    // tell which search produced the output.
+    let label = match name {
+        "glob" | "grep" => format!("{name} {}", text_arg("pattern")),
+        _ => format!("{name} {}", text_arg("path")),
+    };
+    (label, output)
 }
 
 /// Runs one autonomous task; only the final summary is returned to stdout by the CLI.
@@ -1370,6 +1377,25 @@ mod tests {
             run_tool_call(&call("bash", "{"), &manager, None, |_| "never".to_owned());
         assert!(command.is_empty());
         assert!(output.starts_with("(bad tool arguments:"));
+    }
+
+    #[test]
+    fn search_tool_cards_show_the_pattern_they_used() {
+        let manager = manager();
+        let (command, _) = run_tool_call(
+            &call("glob", r#"{"pattern":"**/*.rs"}"#),
+            &manager,
+            None,
+            |_| unreachable!(),
+        );
+        assert_eq!(command, "glob **/*.rs");
+        let (command, _) = run_tool_call(
+            &call("grep", r#"{"pattern":"needle","path":"Cargo.toml"}"#),
+            &manager,
+            None,
+            |_| unreachable!(),
+        );
+        assert_eq!(command, "grep needle");
     }
 
     #[test]
