@@ -1340,6 +1340,50 @@ mod tests {
     }
 
     #[test]
+    fn an_always_answer_runs_the_command_again_without_asking() {
+        let dir = crate::test_support::temp_dir("always-approval");
+        fs::write(
+            dir.join("config.json"),
+            r#"{"base_url":"http://127.0.0.1:1/v1","model":"test","api_key":"test"}"#,
+        )
+        .unwrap();
+        let config = Config::load_from(&dir).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let marker = format!("always-{}", std::process::id());
+        // `cd` is not one of the auto-approved prefixes, so the panel opens.
+        let command = format!("cd . && echo {marker}");
+        let mut asked = 0;
+        let first = run_interactive_command_with(&command, &config, None, &cancelled, |prompt| {
+            asked += 1;
+            assert!(prompt.contains("run this?"), "unexpected prompt: {prompt}");
+            Ok("a".to_owned())
+        });
+        assert!(
+            first.contains(&marker),
+            "the always-approved command did not run: {first}"
+        );
+        // `a` remembers this exact command for the process: no second panel.
+        let second = run_interactive_command_with(&command, &config, None, &cancelled, |_| {
+            panic!("an always-approved command was asked a second time")
+        });
+        assert!(second.contains(&marker), "{second}");
+        assert_eq!(asked, 1, "the panel must open exactly once");
+
+        // A one-time `yes` is not remembered: the next run asks again.
+        let once = format!("cd . && echo {marker}-once");
+        let mut asks_again = 0;
+        for _ in 0..2 {
+            let output = run_interactive_command_with(&once, &config, None, &cancelled, |_| {
+                asks_again += 1;
+                Ok("yes".to_owned())
+            });
+            assert!(output.contains(&format!("{marker}-once")), "{output}");
+        }
+        assert_eq!(asks_again, 2, "a one-time yes must be asked again");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_interrupted_turn_is_rolled_back_to_its_mark() {
         // The mock provider flips the console flag while the request is being
         // served, which is exactly what Ctrl+C does during a streamed answer.
