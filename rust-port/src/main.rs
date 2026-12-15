@@ -1437,6 +1437,28 @@ mod tests {
     }
 
     #[test]
+    fn help_and_version_after_headless_stay_task_text() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            let argv = args(&["--headless", "fix", flag, "now"]);
+            assert!(
+                !help_requested(&argv),
+                "{flag} after --headless must not hijack the run"
+            );
+            assert!(
+                !version_requested(&argv),
+                "{flag} after --headless must not print a version"
+            );
+            // The flag is ordinary task text for the model, not an option.
+            let parsed = parse_headless_args(args(&["--headless", flag])).expect("valid arguments");
+            assert_eq!(parsed.task, flag, "{flag} must reach the model as the task");
+        }
+        // Without --headless the same flags keep their meaning.
+        assert!(help_requested(&args(&["--help"])));
+        assert!(version_requested(&args(&["--version"])));
+        assert!(version_requested(&args(&["-V", "--resume"])));
+    }
+
+    #[test]
     fn headless_json_is_an_option_not_task_text() {
         let parsed = parse_headless_args(args(&["--headless", "--json", "fix", "it"]))
             .expect("valid arguments");

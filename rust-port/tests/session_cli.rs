@@ -428,6 +428,102 @@ fn help_and_version_answer_without_a_config_file() {
 }
 
 #[test]
+fn skills_rm_keeps_the_skill_on_no_and_deletes_it_on_yes() {
+    let root = scratch("skills-rm");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let skill_dir = work.join(".harnais").join("skills").join("review");
+    fs::create_dir_all(&skill_dir).unwrap();
+    let skill_file = skill_dir.join("SKILL.md");
+    fs::write(
+        &skill_file,
+        "---\nname: review\ndescription: Review diffs\ntools: [read_file]\n---\nBE-STRICT\n",
+    )
+    .unwrap();
+
+    // "n" must keep the skill on disk.
+    let (stdout, stderr) = run(
+        &home,
+        &work,
+        &["--classic"],
+        "/skills rm review\nn\n/exit\n",
+    );
+    assert!(
+        stdout.contains("remove skill 'review'?"),
+        "no confirmation was asked.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        skill_file.is_file(),
+        "a refused removal deleted the skill.\nstdout:\n{stdout}"
+    );
+    assert!(!stdout.contains("removed:"), "a refusal reported a removal");
+
+    // "y" must delete the skill directory.
+    let (stdout, stderr) = run(
+        &home,
+        &work,
+        &["--classic"],
+        "/skills rm review\ny\n/exit\n",
+    );
+    assert!(
+        stdout.contains("removed:"),
+        "the confirmation did not report the removal.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !skill_file.exists(),
+        "a confirmed removal kept the skill file"
+    );
+    assert!(
+        !skill_dir.exists(),
+        "the skill directory survived its removal"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn headless_treats_help_and_version_as_task_text() {
+    let root = scratch("headless-flags");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    for flag in ["--help", "--version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_harnais"))
+            .args(["--headless", flag])
+            .current_dir(&work)
+            .env("USERPROFILE", &home)
+            .env("HOME", &home)
+            .env("HARNATS_STATE_DIR", home.join(".harnais"))
+            .env("HARNESS_API_KEY", "test-key")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run harnais");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stdout.contains("usage: harnais"),
+            "{flag} after --headless printed the usage instead of running the task:\n{stdout}"
+        );
+        assert!(
+            !stdout.contains("harnais 0."),
+            "{flag} after --headless printed a version"
+        );
+        // The flag became the task, so the run reaches the provider and fails
+        // there: exit 1 with a provider error, not the usage branch.
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{flag}: stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("provider error"),
+            "{flag} did not reach the provider as task text:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn cancelling_an_unknown_subagent_says_no_running_worker() {
     let root = scratch("subagent-cancel-cli");
     let work = root.join("work");
