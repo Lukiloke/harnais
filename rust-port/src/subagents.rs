@@ -60,6 +60,15 @@ fn at_capacity(active: usize) -> bool {
     active >= MAX_ACTIVE_SUBAGENTS
 }
 
+/// True when a worker can still do work: it counts against the limit and it
+/// is the only state a cancellation can change.
+fn is_active(status: &AgentStatus) -> bool {
+    matches!(
+        status,
+        AgentStatus::Running | AgentStatus::Progress | AgentStatus::Waiting
+    )
+}
+
 struct AgentRecord {
     state: Arc<Mutex<AgentState>>,
     join: Option<JoinHandle<()>>,
@@ -240,12 +249,10 @@ impl SubagentManager {
                 agents
                     .iter()
                     .filter(|record| {
-                        record.state.lock().is_ok_and(|state| {
-                            matches!(
-                                state.status,
-                                AgentStatus::Running | AgentStatus::Progress | AgentStatus::Waiting
-                            )
-                        })
+                        record
+                            .state
+                            .lock()
+                            .is_ok_and(|state| is_active(&state.status))
                     })
                     .count()
             })
@@ -276,6 +283,12 @@ impl SubagentManager {
                 continue;
             };
             if state.id == id {
+                // A finished worker has nothing left to stop. Returning true
+                // would tell the user the cancellation was accepted while the
+                // result stays complete.
+                if !is_active(&state.status) {
+                    return false;
+                }
                 state.cancelled = true;
                 state.pending_command = None;
                 return true;
@@ -749,6 +762,32 @@ mod tests {
             MAX_ACTIVE_SUBAGENTS,
             "a refused spawn must not add a worker"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cancelling_a_finished_worker_is_refused() {
+        let (manager, dir) = manager_for("http://127.0.0.1:1/v1");
+        for status in [AgentStatus::Done, AgentStatus::Error] {
+            let state = Arc::new(Mutex::new(AgentState {
+                id: "0000000a".to_owned(),
+                name: "finished".to_owned(),
+                mode: PermissionMode::Allow,
+                status: status.clone(),
+                result: Some("done".to_owned()),
+                pending_command: None,
+                cancelled: false,
+            }));
+            manager.inner.agents.lock().unwrap().push(AgentRecord {
+                state: state.clone(),
+                join: None,
+            });
+            assert!(
+                !manager.cancel("0000000a"),
+                "a {status:?} worker must not report a cancellation request"
+            );
+            assert!(!state.lock().unwrap().cancelled);
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
