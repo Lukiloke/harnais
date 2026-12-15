@@ -32,7 +32,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | `tools:` filtre réellement les schémas offerts | Livré et vérifié | P0 | Le test E2E vérifie que seuls `read_file` et `write_file` sont offerts. |
 | `allow:` / `permissions` restreignent la politique globale | Livré et vérifié | P0 | Tests unitaires : un skill ne peut pas élargir les permissions. |
 | Export/import JSON versionné, installation atomique | Livré et vérifié | P1 | Test de round-trip export/import et d'installation. |
-| Commandes `/skills`, `/skill`, `/skills show|rm` | Livré, non vérifié | P1 | Le stockage est testé ; la sortie terminal et les confirmations ne le sont pas. |
+| Commandes `/skills`, `/skill`, `/skills show|rm` | Livré, vérifié pour la liste et `show` | P1 | `tests/session_cli.rs` lit la liste réelle (`nom · description · tools`) et le prompt affiché par `/skills show` ; `rm` et ses confirmations ne sont pas testés. |
 | Marketplace (`/skills marketplace|catalog|scan|install`) | Livré, vérifié unitairement | P2 | Tests `remote_skills`, `remote_skill`, `install` et `install_catalog` ; le téléchargement réel n'est pas exercé. |
 | Un modèle ou un budget propre à un skill | À faire | P3 | Utile pour des skills coûteux, mais aucun besoin immédiat démontré. |
 
@@ -44,7 +44,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | `read_file` / `write_file` | Livré et vérifié de bout en bout | P0 | Le modèle les demande, le fichier est écrit, le contenu est relu et renvoyé. |
 | `edit_file` (remplacement unique) | Livré et vérifié | P1 | Test du round-trip et du refus d'une occurrence ambiguë. |
 | `glob` / `grep` | Livré, non vérifié | P1 | Implémentés, sans test dédié dans cette passe. |
-| Approbations `y` / `n` / `a=always` et aperçu `git diff --stat` | Livré, non vérifié | P1 | Les refus sont testés ; `always` et l'aperçu ne le sont pas. |
+| Approbations `y` / `n` / `a=always` et aperçu `git diff --stat` | Livré, vérifié sauf pour l'aperçu | P1 | Test `an_always_answer_runs_the_command_again_without_asking` : `a` exécute, ne redemande pas la même commande et un `yes` ponctuel redemande. L'aperçu `git diff --stat` reste non testé. |
 | Écritures natives sans approbation shell | Livré, décision à trancher | P1 | Choix produit assumé : elles ne passent pas par la politique shell. À valider ou aligner. |
 
 ## 4. Sous-agents
@@ -54,8 +54,8 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | `spawn_subagent`, `subagent_status`, résultat | Livré et vérifié hors ligne | P1 | Tests agent et E2E : le worker répond, la barre le compte, `/subagents result` retrouve son résultat. |
 | Compteur `agents: N` dans la barre d'état | Livré et vérifié | P1 | Le test observe 1 au lancement puis 0 à la fin, sans intervention manuelle. |
 | Approbations remontées au terminal principal | Livré et vérifié | P1 | Tests de refus par EOF et Ctrl+C ; le worker ne reste pas bloqué. |
-| Limite de 4 sous-agents actifs | Livré, non vérifié | P2 | La constante existe ; aucun test ne sature la limite. |
-| `/subagents cancel` | Livré, non vérifié | P2 | L'annulation est câblée mais aucun worker réel n'est annulé dans un test. |
+| Limite de 4 sous-agents actifs | Livré et vérifié | P2 | Test `four_running_workers_fill_the_limit_and_a_fifth_is_refused` : quatre workers réellement bloqués remplissent le registre, le cinquième spawn est refusé et n'ajoute rien. |
+| `/subagents cancel` | Livré et vérifié | P2 | Tests `a_cancelled_worker_refuses_to_run_its_next_command` (la commande suivante est refusée), `cancelling_a_finished_worker_is_refused` (un worker fini n'est plus annulable) et le message « no running subagent » vérifié dans le binaire. |
 | Modèle ou budget de tours par sous-agent | À faire | P2 | Contrôle des coûts et des workers trop bavards. |
 
 ## 5. Sessions et persistance
@@ -80,7 +80,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | Fenêtre native et page web (`--window`, `--web`) | Livré, vérifié par tests de page | P1 | Routes `/api/*` testées (`the_custom_pickers_drive_the_hidden_selects`, `the_permission_select_posts_to_the_route`), page testée dans les trois thèmes et trois largeurs (`the_page_survives_every_theme_and_width`) et capturée dans la vraie fenêtre WebView2. |
 | Mode de repli `--classic` et REPL pour les pipes | Livré et vérifié | P1 | `main.rs` garde le REPL existant quand stdin/stdout n'est pas un terminal, ou avec `--classic`. |
 | Trois thèmes (`orbit`, `atelier`, `flux`) via `/theme` | Livré, vérifié dans un PTY | P1 | Parsing, palettes et sauvegarde testés ; les trois thèmes repeignent la nouvelle mise en page et le choix est relu dans `config.json`. |
-| `--version`, `--help`, erreurs d'usage | Livré, non vérifié | P2 | Vérifiés manuellement, pas dans la suite automatique. |
+| `--version`, `--help`, erreurs d'usage | Livré et vérifié | P2 | Test processus `help_and_version_answer_without_a_config_file` : `--help`/`-h` sortent à 0 avec la ligne d'usage, `--version`/`-V` avec la version du paquet, sans `config.json`. |
 | Complétion des commandes et des chemins | Livré et vérifié | P1 | Tests de complétion et de préfixe commun. |
 | Saisie multi-ligne (Ctrl+J) et menu `/` | Livré, non vérifié | P2 | Pas de test d'entrée terminal pour ces interactions. |
 | Rendu Markdown en streaming et barre d'état | Livré, non vérifié visuellement | P1 | La logique est testée ; aucun test ne juge le rendu réel Windows. |
@@ -111,14 +111,16 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 
 ## Couverture réellement exercée
 
-- `cargo test --all-targets` : **248 tests** dans le binaire, **4 tests pty**
-  et **6 tests processus** dans `tests/`, tous verts.
+- `cargo test --all-targets` : **252 tests** dans le binaire, **4 tests pty**
+  et **9 tests processus** dans `tests/`, tous verts.
 - Le test E2E vérifie : requête, prompt système, `AGENTS.md`, skill, filtrage
   des outils, cycle `write_file`/`read_file`, résultat renvoyé au modèle,
   session sur disque sans fuite de prompts, `/model`, `/compact`, compteur et
   résultat de sous-agent.
-- Le test processus vérifie : `--resume`, `/session rename`, `/sessions rm` et
-  l'élagage qui protège la session active.
+- Le test processus vérifie : `--resume`, `/session rename`, `/sessions rm`,
+  l'élagage qui protège la session active, `--help`/`--version` sans config,
+  la liste `/skills` avec le prompt de `show`, et le refus de
+  `/subagents cancel` sur un identifiant inconnu.
 - **Non exercé** : appel à un fournisseur réel, réseau externe, rendu visuel
   Windows, build macOS/Linux, GitHub Actions, installeurs, MCP, hooks et
   checkpoints.
