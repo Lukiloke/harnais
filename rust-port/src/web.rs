@@ -237,6 +237,9 @@ pub fn start(
     resume: Option<Option<String>>,
     port: u16,
 ) -> Result<Server> {
+    // The saved theme applies to the page and the native window too, not
+    // only to the terminal shells.
+    theme::set(&config.theme);
     let shared = Arc::new(Shared::new(config, directory, resume)?);
     let listener = TcpListener::bind(("127.0.0.1", port))
         .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;

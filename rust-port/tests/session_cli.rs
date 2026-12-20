@@ -351,6 +351,105 @@ fn a_detached_web_launch_serves_the_page_and_calls_the_opener() {
 }
 
 #[test]
+fn the_web_shell_starts_in_the_theme_saved_in_config() {
+    use std::io::Read;
+    use std::net::TcpStream;
+
+    let root = scratch("web-start-theme");
+    let work = root.join("work");
+    let home = root.join("home");
+    write_config(&work, &home);
+    let config_path = work.join("config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    config["theme"] = json!("atelier");
+    fs::write(&config_path, config.to_string()).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harnais"))
+        .args(["--web", "--no-open", "--web-port", "0"])
+        .current_dir(&work)
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("HARNATS_STATE_DIR", home.join(".harnais"))
+        .env("HARNESS_API_KEY", "test-key")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start harnais");
+    let mut stdout = child.stdout.take().unwrap();
+    let text = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&text);
+    thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(read) = stdout.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut url = String::new();
+    while Instant::now() < deadline {
+        let output = text.lock().unwrap().clone();
+        if let Some(start) = output.find("harnais web: ") {
+            let rest = &output[start + "harnais web: ".len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '\u{1b}')
+                .unwrap_or(rest.len());
+            if !rest[..end].is_empty() {
+                url = rest[..end].to_string();
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if url.is_empty() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!(
+            "the web shell did not start. stdout:\n{}",
+            text.lock().unwrap()
+        );
+    }
+    let rest = url.strip_prefix("http://").expect("http URL");
+    let (authority, query) = rest.split_once('/').expect("path");
+    let port = authority
+        .rsplit(':')
+        .next()
+        .expect("port")
+        .parse::<u16>()
+        .unwrap();
+    let token = query.strip_prefix("?token=").unwrap_or(query);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET /api/state?token={token} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    let _ = child.kill();
+    let _ = child.wait();
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or(&response);
+    let state: serde_json::Value = serde_json::from_str(body).expect("state JSON");
+    assert_eq!(
+        state["meta"]["theme"], "atelier",
+        "the web shell ignored the configured theme: {state}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_window_option_is_rejected_with_the_terminal_shell() {
     let root = scratch("window-usage-cli");
     let work = root.join("work");
