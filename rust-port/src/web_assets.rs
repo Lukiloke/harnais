@@ -180,6 +180,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 344px;gap:16px;min-height:
 .modal-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px;flex-shrink:0}
 .modal-icon{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:12px;font:700 15px/1 ui-sans-serif;color:var(--danger);background:color-mix(in srgb,var(--danger) 14%,transparent);border:1px solid color-mix(in srgb,var(--danger) 38%,transparent)}
 .modal-head p{margin:3px 0 0;font-size:12.5px;color:var(--muted)}
+.modal-diff-label{margin:0 0 6px;font-size:11px;letter-spacing:.02em;color:var(--muted);flex-shrink:0}
 .modal pre{margin:0 0 12px;padding:13px 14px;border-radius:14px;border:1px solid var(--stroke);background:color-mix(in srgb,var(--bg1) 55%,transparent);white-space:pre-wrap;word-break:break-word;font:12.5px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;min-height:0;overflow-y:auto;flex-shrink:1}
 .modal-hint{margin:0 0 14px;font-size:11px;letter-spacing:.02em;color:var(--muted);text-align:right;flex-shrink:0}
 .modal .actions{display:flex;gap:10px;justify-content:flex-end;flex-shrink:0}
@@ -366,6 +367,8 @@ body[data-permissions="override"] #permissions-btn .pick-label::before{backgroun
       <div><h3>Approval required</h3><p>harnais wants to run this command in your repository.</p></div>
     </div>
     <pre id="approval-command"></pre>
+    <p class="modal-diff-label" id="approval-diff-label" hidden>Pending changes · git diff --stat</p>
+    <pre id="approval-diff" hidden></pre>
     <p class="modal-hint">Esc denies · Tab moves between answers</p>
     <div class="actions">
       <button class="btn ghost danger" id="deny">Deny</button>
@@ -555,6 +558,12 @@ function render(state) {
     : '<div class="empty">Nothing to report.</div>';
 
   const approval = $("approval");
+  const diff = $("approval-diff");
+  const diffLabel = $("approval-diff-label");
+  const preview = state.approval_preview;
+  diff.textContent = preview || "";
+  diff.hidden = !preview;
+  diffLabel.hidden = !preview;
   if (state.approval) {
     $("approval-command").textContent = state.approval;
     // Typing must not land in the composer behind the overlay. Focus the

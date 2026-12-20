@@ -525,7 +525,7 @@ fn show_diff_preview(command: &str) {
 
 /// The `git diff --stat` preview for the approval panel, run in the directory
 /// the command will use.
-fn diff_preview(command: &str) -> Option<String> {
+pub(crate) fn diff_preview(command: &str) -> Option<String> {
     diff_preview_in(command, &std::env::current_dir().ok()?)
 }
 
@@ -535,7 +535,7 @@ fn diff_preview(command: &str) -> Option<String> {
 /// The old version printed whatever `git diff --stat` wrote, so an approval
 /// outside a repository showed git's `fatal: not a git repository` line as if
 /// it were a diff.
-fn diff_preview_in(command: &str, directory: &Path) -> Option<String> {
+pub(crate) fn diff_preview_in(command: &str, directory: &Path) -> Option<String> {
     let first = command.lines().next().unwrap_or_default();
     let writes = first.contains('>')
         || ["rm ", "mv ", "cp ", "mkdir ", "touch "]

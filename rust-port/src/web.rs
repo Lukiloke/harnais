@@ -109,6 +109,7 @@ struct UiState {
     tools: Vec<ToolCard>,
     status: String,
     approval: Option<String>,
+    approval_preview: Option<String>,
     answer: Option<Confirmation>,
 }
 
@@ -572,6 +573,7 @@ fn route(
                 let mut ui = shared.ui.lock().unwrap();
                 ui.answer = Some(answer);
                 ui.approval = None;
+                ui.approval_preview = None;
             }
             shared.approval.notify_all();
             shared.bump();
@@ -584,6 +586,7 @@ fn route(
                 if ui.approval.is_some() {
                     ui.answer = Some(Confirmation::No);
                     ui.approval = None;
+                    ui.approval_preview = None;
                 }
             }
             shared.approval.notify_all();
@@ -1217,11 +1220,16 @@ impl TurnUi for WebUi {
     }
 
     fn confirm(&mut self, command: &str) -> Confirmation {
+        let preview = match self.shared.inner.lock() {
+            Ok(inner) => agent::diff_preview_in(command, &inner.config.working_dir),
+            Err(_) => None,
+        };
         {
             let Ok(mut ui) = self.shared.ui.lock() else {
                 return Confirmation::No;
             };
             ui.approval = Some(command.to_owned());
+            ui.approval_preview = preview;
             ui.answer = None;
         }
         self.shared.bump();
@@ -1292,6 +1300,7 @@ fn state_json(shared: &Arc<Shared>) -> Value {
             "reasoning": ui.reasoning,
             "status": ui.status,
             "approval": ui.approval,
+            "approval_preview": ui.approval_preview,
             "tools": ui.tools.iter().map(|tool| json!({
                 "command": tool.command,
                 "output": tool.output,
@@ -2291,6 +2300,91 @@ mod tests {
             ),
             "a theme choice leaves the keyboard on a hidden menu item"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_web_approval_shows_the_pending_git_diff_preview() {
+        let available = std::process::Command::new("git")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !available {
+            return;
+        }
+        let (shared, dir) = shared_for_approval("web-diff-preview");
+        let git = |arguments: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(arguments)
+                .current_dir(&dir)
+                .output()
+                .expect("run git");
+            assert!(
+                output.status.success(),
+                "git {arguments:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("notes.txt"), "one\n").unwrap();
+        git(&["add", "notes.txt"]);
+        git(&[
+            "-c",
+            "user.name=Preview Test",
+            "-c",
+            "user.email=preview@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        std::fs::write(dir.join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+        let command = format!("mkdir \"{}\"", dir.join("out").display());
+        let config = Config::discover(&dir).unwrap();
+        let run = thread::spawn({
+            let shared = shared.clone();
+            let command = command.clone();
+            move || {
+                let cancelled = std::sync::atomic::AtomicBool::new(false);
+                let mut ui = WebUi { shared };
+                agent::run_interactive_command_ui(&command, &config, None, &cancelled, &mut ui)
+            }
+        });
+        wait_for_approval(&shared);
+
+        let (status, _, body) = route(&shared, "GET", "/api/state", &Value::Null);
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(state["approval"], json!(command));
+        let preview = state["approval_preview"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the pending diff did not reach the page: {body}"));
+        assert!(preview.contains("notes.txt"), "{preview}");
+        assert!(preview.contains("2 ++"), "{preview}");
+
+        // The page carries the box and wires it to the state field.
+        let (status, _, page) = route(&shared, "GET", "/", &Value::Null);
+        assert_eq!(status, 200);
+        assert!(
+            page.contains("approval-diff"),
+            "the approval box has no diff area"
+        );
+        assert!(
+            page.contains("state.approval_preview"),
+            "the approval box does not read the preview"
+        );
+
+        // Answering clears the preview so a stale diff cannot linger.
+        let (status, _, body) = route(&shared, "POST", "/api/approve", &json!({"allow": false}));
+        assert_eq!(status, 200, "{body}");
+        let state: Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            state["approval_preview"].is_null(),
+            "a stale preview stayed after the answer"
+        );
+        assert_eq!(run.join().unwrap(), "(denied by user)");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -191,6 +191,13 @@ struct Meta {
     status: String,
 }
 
+/// The approval panel: the command and, when it looks like a write, the
+/// pending `git diff --stat`.
+struct Modal {
+    command: String,
+    preview: Option<String>,
+}
+
 struct Screen {
     terminal: Terminal<CrosstermBackend<Stdout>>,
     entries: Vec<Entry>,
@@ -205,7 +212,7 @@ struct Screen {
     scroll: usize,
     max_scroll: usize,
     follow: bool,
-    modal: Option<String>,
+    modal: Option<Modal>,
     current: Option<usize>,
     reasoning: String,
     last_draw: Instant,
@@ -355,7 +362,7 @@ impl Screen {
         let input = &self.input;
         let cursor = self.cursor;
         let scroll = self.scroll;
-        let modal = self.modal.as_deref();
+        let modal = self.modal.as_ref();
         let theme_label = theme.label;
         let frame_theme = theme;
         let terminal = &mut self.terminal;
@@ -499,7 +506,15 @@ impl Screen {
     }
 
     fn confirm_modal(&mut self, command: &str) -> Confirmation {
-        self.modal = Some(command.to_owned());
+        let preview = agent::diff_preview(command);
+        self.confirm_modal_with(command, preview)
+    }
+
+    fn confirm_modal_with(&mut self, command: &str, preview: Option<String>) -> Confirmation {
+        self.modal = Some(Modal {
+            command: command.to_owned(),
+            preview,
+        });
         let _ = self.draw();
         loop {
             if !event::poll(Duration::from_millis(100)).unwrap_or(false) {
@@ -759,7 +774,7 @@ fn render(
     input: &str,
     cursor: usize,
     scroll: usize,
-    modal: Option<&str>,
+    modal: Option<&Modal>,
     theme: &theme::Theme,
     palette: Palette,
     theme_label: &str,
@@ -788,8 +803,8 @@ fn render(
     render_prompt(frame, rows[1], input, cursor, meta, palette);
     render_status(frame, rows[2], meta, palette, theme_label);
 
-    if let Some(command) = modal {
-        ScreenOverlay.render(frame, command, palette, theme);
+    if let Some(modal) = modal {
+        ScreenOverlay.render(frame, modal, palette, theme);
     }
 }
 
@@ -1412,8 +1427,19 @@ fn render_status(frame: &mut Frame, area: Rect, meta: &Meta, palette: Palette, t
 struct ScreenOverlay;
 
 impl ScreenOverlay {
-    fn render(&self, frame: &mut Frame, command: &str, palette: Palette, theme: &theme::Theme) {
-        let area = centered_rect(72, 9, frame.area());
+    fn render(&self, frame: &mut Frame, modal: &Modal, palette: Palette, theme: &theme::Theme) {
+        let preview_lines = modal
+            .preview
+            .as_deref()
+            .map_or(0, |preview| preview.lines().count());
+        let extra = if modal.preview.is_some() {
+            u16::try_from(preview_lines)
+                .unwrap_or(u16::MAX)
+                .saturating_add(2)
+        } else {
+            0
+        };
+        let area = centered_rect(72, 9u16.saturating_add(extra), frame.area());
         frame.render_widget(Clear, area);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -1427,12 +1453,27 @@ impl ScreenOverlay {
             .style(Style::default().bg(palette.raised).fg(palette.text));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let lines = vec![
+        let mut lines = vec![
             Line::from(Span::styled(
-                command.to_owned(),
+                modal.command.clone(),
                 Style::default().fg(palette.code),
             )),
             Line::from(""),
+        ];
+        if let Some(preview) = modal.preview.as_deref() {
+            lines.push(Line::from(Span::styled(
+                "Pending changes (git diff --stat):",
+                Style::default().fg(palette.muted),
+            )));
+            lines.extend(preview.lines().map(|line| {
+                Line::from(Span::styled(
+                    line.to_owned(),
+                    Style::default().fg(palette.text),
+                ))
+            }));
+            lines.push(Line::from(""));
+        }
+        lines.extend([
             Line::from(Span::styled(
                 "Run this command?",
                 Style::default().fg(palette.text),
@@ -1445,7 +1486,7 @@ impl ScreenOverlay {
                 format!("{} permissions", theme.label),
                 Style::default().fg(palette.border),
             )),
-        ];
+        ]);
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
@@ -1681,9 +1722,11 @@ impl App {
             screen, subagents, ..
         } = self;
         subagents.pump_permissions_ui(|name, command| {
-            Self::modal_allows(
-                screen.confirm_modal(&format!("{name} (subagent) wants to run:\n\n$ {command}")),
-            )
+            let preview = agent::diff_preview(command);
+            Self::modal_allows(screen.confirm_modal_with(
+                &format!("{name} (subagent) wants to run:\n\n$ {command}"),
+                preview,
+            ))
         });
         let agents = subagents.status_lines();
         if agents != screen.meta.agents {
@@ -2686,5 +2729,104 @@ mod tests {
         // "  · " takes four cells of the 24 inside the rail border.
         let text = truncate("autosave-2026-12-06-a-very-long-conversation.json", 20);
         assert!(text.width() + 4 <= 24);
+    }
+
+    #[test]
+    fn the_modal_shows_the_pending_git_diff_preview() {
+        let available = std::process::Command::new("git")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !available {
+            return;
+        }
+        let dir = crate::test_support::temp_dir("tui-preview");
+        let git = |arguments: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(arguments)
+                .current_dir(&dir)
+                .output()
+                .expect("run git");
+            assert!(
+                output.status.success(),
+                "git {arguments:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("notes.txt"), "one\n").unwrap();
+        git(&["add", "notes.txt"]);
+        git(&[
+            "-c",
+            "user.name=Preview Test",
+            "-c",
+            "user.email=preview@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        std::fs::write(dir.join("notes.txt"), "one\ntwo\nthree\n").unwrap();
+        let preview =
+            agent::diff_preview_in("mkdir build", &dir).expect("pending changes must be shown");
+
+        let render_modal = |modal: &Modal| {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            let current = theme::current();
+            terminal
+                .draw(|frame| {
+                    render(
+                        frame,
+                        &[],
+                        &[],
+                        &Meta::default(),
+                        "",
+                        0,
+                        0,
+                        Some(modal),
+                        &current,
+                        palette(&current),
+                        current.label,
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let area = buffer.area;
+            let mut text = String::new();
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    text.push_str(buffer[(x, y)].symbol());
+                }
+                text.push('\n');
+            }
+            text
+        };
+
+        let pending = Modal {
+            command: "mkdir build".to_owned(),
+            preview: Some(preview),
+        };
+        let text = render_modal(&pending);
+        assert!(text.contains("mkdir build"), "{text}");
+        assert!(text.contains("Pending changes"), "{text}");
+        assert!(
+            text.contains("notes.txt"),
+            "the modal hides the changed file: {text}"
+        );
+        assert!(
+            text.contains("2 ++"),
+            "the modal hides git's line count: {text}"
+        );
+
+        let plain = Modal {
+            command: "mkdir build".to_owned(),
+            preview: None,
+        };
+        let text = render_modal(&plain);
+        assert!(!text.contains("Pending changes"), "{text}");
+        assert!(!text.contains("notes.txt"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
