@@ -546,16 +546,10 @@ pub fn expand_user(path: &str) -> PathBuf {
             return home;
         }
     }
-    let rest = path.strip_prefix("~/").or_else(|| {
-        #[cfg(windows)]
-        {
-            path.strip_prefix("~\\")
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    });
+    #[cfg(windows)]
+    let rest = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"));
+    #[cfg(not(windows))]
+    let rest = path.strip_prefix("~/");
     if let (Some(rest), Some(home)) = (rest, home_dir()) {
         return home.join(rest);
     }
