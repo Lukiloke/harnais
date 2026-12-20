@@ -44,7 +44,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 | `read_file` / `write_file` | Livré et vérifié de bout en bout | P0 | Le modèle les demande, le fichier est écrit, le contenu est relu et renvoyé. |
 | `edit_file` (remplacement unique) | Livré et vérifié | P1 | Test du round-trip et du refus d'une occurrence ambiguë. |
 | `glob` / `grep` | Livré, non vérifié | P1 | Implémentés, sans test dédié dans cette passe. |
-| Approbations `y` / `n` / `a=always` et aperçu `git diff --stat` | Livré et vérifié | P1 | `an_always_answer_runs_the_command_again_without_asking` couvre `a` contre `yes`. `the_approval_preview_shows_only_real_pending_changes` vérifie le vrai compte de lignes dans un dépôt de test, l'absence d'aperçu sur un arbre propre, une commande de lecture et un dossier hors dépôt. |
+| Approbations `y` / `n` / `a=always` et aperçu `git diff --stat` | Livré et vérifié | P1 | `an_always_answer_runs_the_command_again_without_asking` couvre `a` contre `yes`. `the_approval_preview_shows_only_real_pending_changes` vérifie le vrai compte de lignes dans un dépôt de test, l'absence d'aperçu sur un arbre propre, une commande de lecture et un dossier hors dépôt. `the_modal_shows_the_pending_git_diff_preview` prouve le rendu dans le modal TUI et `the_web_approval_shows_the_pending_git_diff_preview` prouve l'aperçu dans l'état et la boîte d'approbation web, effacé après la réponse. |
 | Écritures natives sans approbation shell | Livré, décision à trancher | P1 | Choix produit assumé : elles ne passent pas par la politique shell. À valider ou aligner. |
 
 ## 4. Sous-agents
@@ -111,7 +111,7 @@ Priorités : **P0** nécessaire pour l'usage quotidien, **P1** fort levier,
 
 ## Couverture réellement exercée
 
-- `cargo test --all-targets` : **254 tests** dans le binaire, **4 tests pty**
+- `cargo test --all-targets` : **256 tests** dans le binaire, **4 tests pty**
   et **11 tests processus** dans `tests/`, tous verts.
 - Le test E2E vérifie : requête, prompt système, `AGENTS.md`, skill, filtrage
   des outils, cycle `write_file`/`read_file`, résultat renvoyé au modèle,
