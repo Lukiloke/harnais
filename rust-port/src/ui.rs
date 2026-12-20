@@ -156,7 +156,20 @@ pub struct Completion {
 /// arguments, or a path. One implementation for both interfaces, so Tab means
 /// the same thing in `--classic` and in the full-screen shell.
 pub fn complete_line(before_cursor: &str) -> Completion {
-    if !before_cursor.starts_with('/') {
+    // A leading slash begins a command only when it is a single command word.
+    // On Unix an absolute filesystem path also begins with '/', so a token
+    // with a nested slash (or one that is not a command prefix) is completed
+    // as a path instead.
+    let first_token = before_cursor
+        .split_whitespace()
+        .next()
+        .unwrap_or(before_cursor);
+    let is_command = first_token.starts_with('/')
+        && !first_token[1..].contains('/')
+        && COMMANDS
+            .iter()
+            .any(|command| command.starts_with(first_token) || first_token.starts_with(command));
+    if !is_command {
         let (start, candidates) = path_candidates(before_cursor);
         return Completion { start, candidates };
     }
