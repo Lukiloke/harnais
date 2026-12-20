@@ -5,7 +5,11 @@ You talk to an OpenAI-compatible model; it runs a tool loop against your shell,
 spawns background subagents, and asks before doing anything your permission mode
 does not allow.
 
-![hArnaïs TUI](assets/HelloGithub.png)
+![hArnaïs web interface](assets/screenshot-theme-orbit.png)
+
+| Approval with a pending diff | Skills drawer |
+| --- | --- |
+| ![Approval modal with the pending git diff](assets/screenshot-approval.png) | ![Skills drawer with installed skills and marketplace](assets/screenshot-skills.png) |
 
 ## Features
 
@@ -103,7 +107,17 @@ script does not parse the human summary.
 
 A plain `harnais` opens the interface in a native window, including a double-click on the exe. The window header switches the model, the thinking level and the permission mode; the Context panel compacts the conversation, and the Sessions panel starts a new conversation or resumes a saved one. Every one of those choices is written to `config.json` or to the session file, so it survives a restart. The window and the terminal shell share one session directory: a second instance stops with a clear message until the first exits. The window shows the page in a system web view with a dark title bar and an app icon; close the window to stop the server. It uses WebView2 on Windows, WKWebView on macOS, and WebKitGTK on Linux. Linux needs the WebKitGTK 4.1 and GTK 3 development packages at build time (`libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev pkg-config` on Debian/Ubuntu, `webkit2gtk4.1-devel gtk3-devel dbus-devel` on Fedora). macOS needs the Xcode command line tools for the system frameworks. `--web` serves the same page in the browser instead (and is the fallback when the platform has no web view); `--no-open` prints the URL without opening anything. `--tui` starts the terminal shell instead. A pipe starts the window too; use `--classic` for the scrollback REPL.
 
+### Themes
+
+Three themes: `orbit`, `atelier` and `flux`. Switch with `/theme <name>` in the terminal or the theme menu in the header; the choice is saved to `config.json`.
+
+| Orbit | Atelier | Flux |
+| --- | --- | --- |
+| ![Orbit theme](assets/screenshot-theme-orbit.png) | ![Atelier theme](assets/screenshot-theme-atelier.png) | ![Flux theme](assets/screenshot-theme-flux.png) |
+
 ### Terminal shell (`--tui`)
+
+![Terminal shell](assets/HelloGithub.png)
 
 The terminal shell fills the screen and has three panes:
 
